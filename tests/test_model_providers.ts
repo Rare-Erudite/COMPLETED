@@ -79,7 +79,14 @@ export async function runModelProviderTests() {
 
   const regRes = await registry.generate('Can you help me design an offline dashboard?');
   assert.ok(regRes.reply.length > 10, 'Registry generated response without GEMINI_API_KEY');
-  assert.strictEqual(regRes.providerType, 'offline_cognitive', 'Registry fell back to offline engine');
+  // With no paid provider configured, the registry must answer from a genuine
+  // local path. It prefers a real open-weight model (local_transformers) when
+  // one is loaded, and otherwise falls back to the heuristic offline engine.
+  // Both are acceptable; a paid/online provider is not.
+  assert.ok(
+    ['local_transformers', 'offline_cognitive'].includes(regRes.providerType),
+    `Registry fell back to a local provider (got ${regRes.providerType})`,
+  );
 
   // HTTP-facing online generation must fail closed rather than run the
   // heuristic engine or its global memory/tool side effects.

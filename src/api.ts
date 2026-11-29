@@ -330,6 +330,7 @@ const PUBLIC_API_PATHS = new Set([
   '/api/updates/check', '/api/updates/list',
   '/api/intelligence/status', '/api/integration/rare-intelligence',
   '/api/v1/engine/health', '/api/v1/engine/status', '/api/v1/providers/available',
+  '/api/v1/providers/local-status',
   '/api/developer/status',
   '/api/user/guest-session', '/api/user/signup', '/api/user/login',
   '/api/user/oauth', '/api/user/send-otp', '/api/user/verify-otp',
