@@ -126,8 +126,16 @@ const configuredOrigins = (process.env.RARE_ALLOWED_ORIGINS || '')
     }
     return parsed.origin;
   });
+// The Android APK is a WebView shell that serves the bundled frontend from a
+// virtual `https://rare.local` origin (scripts/build_apk.sh, APP_SCHEME_HOST)
+// and calls this backend cross-origin. Without this entry every request from the
+// installed app was rejected with "No 'Access-Control-Allow-Origin' header",
+// making the app unusable on device even though the web build worked. This is
+// the app's own packaged origin, not a third party, so it is allowed everywhere.
+const packagedAppOrigins = ['https://rare.local'];
 const allowedOrigins = new Set([
   ...(process.env.NODE_ENV === 'production' ? [] : developmentOrigins),
+  ...packagedAppOrigins,
   ...configuredOrigins,
 ]);
 
