@@ -20,6 +20,10 @@ const MODELS: ModelDescriptor[] = [
     contextWindow: 128000,
     freeEligible: false,
     priority: 0,
+    licence: 'proprietary',
+    vision: true,
+    parallelTools: true,
+    structuredOutput: true,
   },
 ];
 

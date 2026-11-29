@@ -331,6 +331,10 @@ const PUBLIC_API_PATHS = new Set([
   '/api/intelligence/status', '/api/integration/rare-intelligence',
   '/api/v1/engine/health', '/api/v1/engine/status', '/api/v1/providers/available',
   '/api/v1/providers/local-status',
+  // Gateway read-only status: the model-management screen must be able to show
+  // truthful provider state before a session exists. `select` and `test` stay
+  // session/developer-gated and are deliberately NOT listed here.
+  '/api/v1/gateway/status', '/api/v1/gateway/models', '/api/v1/gateway/health',
   '/api/developer/status',
   '/api/user/guest-session', '/api/user/signup', '/api/user/login',
   '/api/user/oauth', '/api/user/send-otp', '/api/user/verify-otp',

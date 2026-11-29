@@ -17,6 +17,9 @@ const MODELS: ModelDescriptor[] = [
     contextWindow: 131072,
     freeEligible: true,
     priority: 0,
+    licence: 'open-weight',
+    licenceName: 'Apache-2.0',
+    parametersB: 117,
   },
   {
     id: 'ollama-cloud:qwen3:32b',
@@ -27,6 +30,9 @@ const MODELS: ModelDescriptor[] = [
     contextWindow: 131072,
     freeEligible: true,
     priority: 1,
+    licence: 'open-weight',
+    licenceName: 'Apache-2.0',
+    parametersB: 32,
   },
 ];
 

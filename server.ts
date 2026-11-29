@@ -285,7 +285,24 @@ const appSettings = durableStateStore.trackObject('app_settings', {
   assistantName: 'RARE',
   autonomyLevel: 2,
   activeTheme: 'blue' as ActiveTheme,
+  preferredProvider: null as string | null,
+  preferredModel: null as string | null,
 });
+
+// Restore the operator's persisted model selection so a restart does not reset
+// the primary model. The gateway validates it and refuses a paid model.
+try {
+  const savedProvider = (appSettings as any).preferredProvider;
+  const savedModel = (appSettings as any).preferredModel;
+  if (typeof savedProvider === 'string' && savedProvider) {
+    providerRegistry.setPreferredProvider(savedProvider);
+  }
+  if (typeof savedModel === 'string' && savedModel) {
+    providerRegistry.getGateway().setPreferredModel(savedModel);
+  }
+} catch {
+  // A corrupt saved selection must never stop the server from booting.
+}
 
 // Developer grants and the passkey verifier are stored durably by the auth store.
 const developerAuthFailures = new Map<string, { count: number; resetAt: number }>();
@@ -1904,22 +1921,22 @@ app.post('/api/conversations/:id/stream', async (req, res) => {
       }
     }
 
+    // Every model call goes through the central gateway. It streams from the
+    // selected free-eligible model, fails over to the next free provider on
+    // error, and reports which model actually answered. Previously this branch
+    // called Gemini directly, which bypassed the gateway entirely — so the
+    // primary GPT-OSS 120B model was never used for streamed chat.
     let fullReply = '';
-    const gemini = providerRegistry.getGeminiProvider();
-    if (await gemini.isAvailable()) {
-      for await (const chunk of gemini.generateStream(text, combinedContext, options as any)) {
-        fullReply += chunk;
-        send('delta', { text: chunk });
+    let answeredBy: { model?: string; provider?: string } = {};
+    for await (const chunk of providerRegistry.streamOnline(text, combinedContext, options as any)) {
+      if (chunk.done) {
+        answeredBy = { model: chunk.model, provider: chunk.provider };
+        break;
       }
-    } else {
-      // No streaming-capable provider: still answer for real, in one piece.
-      const result = await providerRegistry.generateOnline(text, combinedContext, options as any);
-      if (result.providerType === 'offline_cognitive' || !result.reply?.trim()) {
-        throw Object.assign(new Error('No online AI provider returned a response.'), { statusCode: 503 });
-      }
-      fullReply = result.reply.trim();
-      send('delta', { text: fullReply });
+      fullReply += chunk.delta;
+      send('delta', { text: chunk.delta });
     }
+    if (answeredBy.model) send('model', { model: answeredBy.model, provider: answeredBy.provider });
 
     if (!fullReply.trim()) throw Object.assign(new Error('The provider returned an empty response.'), { statusCode: 502 });
 
@@ -2927,6 +2944,36 @@ app.get('/api/v1/gateway/health', async (_req, res) => {
   }
 });
 
+// Recent gateway attempts (which model answered, what failed, latency).
+app.get('/api/v1/gateway/audit', async (req, res) => {
+  try {
+    const limit = Math.min(Number(req.query.limit) || 50, 200);
+    const gateway = providerRegistry.getGateway();
+    res.json({ success: true, entries: gateway.getAudit().recent(limit) });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: { message: err.message } });
+  }
+});
+
+// Send one tiny real request to a single provider to prove inference works.
+// Developer-gated: it spends a request from that provider's free allowance.
+app.post('/api/v1/gateway/test', async (req, res) => {
+  if (!(await isDeveloperSessionAuthorized(req))) {
+    return res.status(403).json({ error: { message: 'Developer authorization required.' } });
+  }
+  const providerId = typeof req.body?.providerId === 'string' ? req.body.providerId.trim() : '';
+  if (!providerId) {
+    return res.status(400).json({ error: { message: 'providerId is required.' } });
+  }
+  try {
+    const gateway = providerRegistry.getGateway();
+    const result = await gateway.testProvider(providerId as any);
+    return res.status(result.ok ? 200 : 502).json({ success: result.ok, result });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { message: err.message } });
+  }
+});
+
 // Server-side provider selection. Changing the preferred provider never needs an
 // APK rebuild: the phone only ever talks to this backend.
 app.post('/api/v1/gateway/select', async (req, res) => {
@@ -2934,6 +2981,7 @@ app.post('/api/v1/gateway/select', async (req, res) => {
     return res.status(403).json({ error: { message: 'Developer authorization required.' } });
   }
   const providerId = typeof req.body?.providerId === 'string' ? req.body.providerId.trim() : '';
+  const modelId = typeof req.body?.modelId === 'string' ? req.body.modelId.trim() : '';
   const gateway = providerRegistry.getGateway();
   const known = gateway.status().map((s) => s.provider);
   if (!providerId || !known.includes(providerId as any)) {
@@ -2947,8 +2995,25 @@ app.post('/api/v1/gateway/select', async (req, res) => {
       error: { message: `${providerId} is paid-only and cannot be selected.` },
     });
   }
+  // An optional modelId pins a specific model within the provider. It is
+  // validated by the gateway, which refuses paid or unknown models.
+  if (modelId) {
+    const set = gateway.setPreferredModel(modelId);
+    if (!set.ok) return res.status(409).json({ error: { message: set.error } });
+  }
   providerRegistry.setPreferredProvider(providerId);
-  return res.json({ success: true, preferredProvider: providerRegistry.getPreferredProvider() });
+  // Persist the selection so it survives a restart and needs no APK rebuild.
+  try {
+    appSettings.preferredProvider = providerId;
+    appSettings.preferredModel = modelId || null;
+  } catch {
+    // appSettings is a tracked object; a write failure must not fail the request.
+  }
+  return res.json({
+    success: true,
+    preferredProvider: providerRegistry.getPreferredProvider(),
+    preferredModel: gateway.getPreferredModel() ?? null,
+  });
 });
 
 app.get('/api/v1/providers/local-status', async (_req, res) => {

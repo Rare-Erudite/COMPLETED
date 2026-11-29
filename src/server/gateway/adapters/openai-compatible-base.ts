@@ -1,10 +1,10 @@
 /**
  * Shared `/chat/completions` wire format.
  *
- * Groq, OpenRouter, Ollama Cloud and OpenAI all speak the same shape, so the
- * request building, SSE parsing, tool-call normalisation and error
- * classification live here once. A vendor adapter supplies its base URL, its
- * credential and its model list.
+ * Groq, OpenRouter, Ollama Cloud, Cerebras, SambaNova, NVIDIA NIM, Hugging Face
+ * and OpenAI all speak the same shape, so the request building, SSE parsing,
+ * tool-call normalisation and error classification live here once. A vendor
+ * adapter supplies its base URL, its credential and its model list.
  */
 
 import {
@@ -26,6 +26,10 @@ export interface OpenAICompatibleConfig {
   requiredEnv: string[];
   /** Extra headers a vendor needs (e.g. OpenRouter attribution). */
   extraHeaders?: Record<string, string>;
+  /** Path appended to baseUrl. Defaults to `/chat/completions`. */
+  completionsPath?: string;
+  /** Path used by the health probe. Defaults to `/models`. */
+  modelsPath?: string;
 }
 
 export interface CompletionResult {
@@ -59,12 +63,25 @@ export class OpenAICompatibleBase {
   protected body(model: ModelDescriptor, req: GatewayRequest, stream: boolean): Record<string, any> {
     const body: Record<string, any> = {
       model: model.vendorModel,
-      messages: req.messages.map((m) => ({
-        role: m.role,
-        content: m.content,
-        ...(m.name ? { name: m.name } : {}),
-        ...(m.toolCallId ? { tool_call_id: m.toolCallId } : {}),
-      })),
+      messages: req.messages.map((m) => {
+        // Vision: when a message carries images, emit the multimodal content
+        // array shape that OpenAI-compatible vendors accept.
+        if (m.images?.length) {
+          return {
+            role: m.role,
+            content: [
+              ...(m.content ? [{ type: 'text', text: m.content }] : []),
+              ...m.images.map((url) => ({ type: 'image_url', image_url: { url } })),
+            ],
+          };
+        }
+        return {
+          role: m.role,
+          content: m.content,
+          ...(m.name ? { name: m.name } : {}),
+          ...(m.toolCallId ? { tool_call_id: m.toolCallId } : {}),
+        };
+      }),
       stream,
     };
     if (typeof req.temperature === 'number') body.temperature = req.temperature;
@@ -75,6 +92,9 @@ export class OpenAICompatibleBase {
         function: { name: t.name, description: t.description, parameters: t.parameters },
       }));
     }
+    if (req.jsonMode) body.response_format = { type: 'json_object' };
+    // GPT-OSS / Qwen on Groq accept a reasoning_effort hint.
+    if (req.reasoningEffort) body.reasoning_effort = req.reasoningEffort;
     return body;
   }
 
@@ -84,6 +104,9 @@ export class OpenAICompatibleBase {
     if (status === 401 || status === 403) {
       return new ProviderAuthError(`${this.config.id} rejected the credential (${status}).`);
     }
+    if (status === 402) {
+      return new ProviderQuotaError(`${this.config.id} requires payment/credit (402). Refused by policy.`);
+    }
     if (status === 429) {
       return new ProviderQuotaError(`${this.config.id} rate limit / free allowance reached (429).`);
     }
@@ -91,7 +114,8 @@ export class OpenAICompatibleBase {
   }
 
   async complete(model: ModelDescriptor, req: GatewayRequest): Promise<CompletionResult> {
-    const res = await fetch(`${this.config.baseUrl}/chat/completions`, {
+    const path = this.config.completionsPath ?? '/chat/completions';
+    const res = await fetch(`${this.config.baseUrl}${path}`, {
       method: 'POST',
       headers: this.headers(),
       body: JSON.stringify(this.body(model, req, false)),
@@ -134,7 +158,8 @@ export class OpenAICompatibleBase {
     req: GatewayRequest,
     onDelta: (delta: string) => void,
   ): Promise<{ text: string; usage?: Usage }> {
-    const res = await fetch(`${this.config.baseUrl}/chat/completions`, {
+    const path = this.config.completionsPath ?? '/chat/completions';
+    const res = await fetch(`${this.config.baseUrl}${path}`, {
       method: 'POST',
       headers: this.headers(),
       body: JSON.stringify(this.body(model, req, true)),
@@ -148,6 +173,7 @@ export class OpenAICompatibleBase {
     const decoder = new TextDecoder();
     let buffer = '';
     let full = '';
+    let usage: Usage | undefined;
 
     while (true) {
       const { done, value } = await reader.read();
@@ -167,19 +193,27 @@ export class OpenAICompatibleBase {
             full += delta;
             onDelta(delta);
           }
+          if (json?.usage) {
+            usage = {
+              promptTokens: json.usage.prompt_tokens,
+              completionTokens: json.usage.completion_tokens,
+              totalTokens: json.usage.total_tokens,
+            };
+          }
         } catch {
           // A malformed SSE frame is skipped, not fatal.
         }
       }
     }
-    return { text: full };
+    return { text: full, usage };
   }
 
   /** Probe `GET /models` — the cheapest way to prove the credential works. */
   async healthCheck(): Promise<ProviderHealth> {
     const checkedAt = new Date().toISOString();
+    const path = this.config.modelsPath ?? '/models';
     try {
-      const res = await fetch(`${this.config.baseUrl}/models`, {
+      const res = await fetch(`${this.config.baseUrl}${path}`, {
         headers: this.headers(),
         signal: AbortSignal.timeout(15_000),
       });

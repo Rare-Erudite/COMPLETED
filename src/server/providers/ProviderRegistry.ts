@@ -363,6 +363,67 @@ export class ProviderRegistry {
     }
   }
 
+  /**
+   * Streaming generation through the central gateway.
+   *
+   * This is the path the chat SSE handler uses. It streams from whichever
+   * free-eligible model the gateway selects, and reports the model that
+   * actually answered so the UI can show it. When no remote provider is
+   * configured it falls back to a single non-streaming local answer, so the
+   * chat still works offline.
+   */
+  public async *streamOnline(
+    prompt: string,
+    context?: string,
+    options?: GenerationOptions,
+  ): AsyncGenerator<{ delta: string; model?: string; provider?: string; done: boolean }> {
+    const hasRemote = this.gateway
+      .status()
+      .some((s) => s.provider !== 'local' && s.state !== 'requires_credentials' && s.state !== 'paid_blocked');
+
+    if (hasRemote) {
+      const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [];
+      if (options?.systemPrompt) messages.push({ role: 'system', content: options.systemPrompt });
+      if (context) messages.push({ role: 'system', content: context });
+      for (const turn of options?.conversationHistory ?? []) {
+        messages.push({ role: turn.role, content: turn.content });
+      }
+      messages.push({ role: 'user', content: prompt });
+
+      try {
+        let model: string | undefined;
+        let provider: string | undefined;
+        for await (const chunk of this.gateway.stream({
+          messages,
+          task: options?.thinkHarder ? 'reasoning' : 'chat',
+          temperature: options?.temperature,
+          maxTokens: options?.maxTokens,
+        })) {
+          model = chunk.model;
+          provider = chunk.provider;
+          if (chunk.done) {
+            this.lastUsed = { id: chunk.model, at: new Date().toISOString(), usedOfflineFallback: false };
+            yield { delta: '', model, provider, done: true };
+            return;
+          }
+          if (chunk.delta) yield { delta: chunk.delta, model, provider, done: false };
+        }
+        return;
+      } catch (err: any) {
+        if (err?.name === 'PaidModelRefusedError') throw err;
+        // Fall through to the local chain below.
+      }
+    }
+
+    // No remote provider: answer once from the local chain.
+    const result = await this.generateOnline(prompt, context, options);
+    if (result.providerType === 'offline_cognitive' || !result.reply?.trim()) {
+      throw Object.assign(new Error('No online AI provider returned a response.'), { statusCode: 503 });
+    }
+    yield { delta: result.reply.trim(), model: result.modelUsed, provider: 'local', done: false };
+    yield { delta: '', model: result.modelUsed, provider: 'local', done: true };
+  }
+
   /** The central model gateway (status, health, selection, audit). */
   public getGateway(): ModelGateway {
     return this.gateway;

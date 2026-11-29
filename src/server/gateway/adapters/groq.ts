@@ -3,6 +3,11 @@
  *
  * GPT-OSS 120B is declared the primary RARE model here and is first in the
  * routing priority. Qwen 3.8 27B is the declared secondary.
+ *
+ * Both vendor model ids are overridable by environment variable so a vendor
+ * rename can be absorbed without a code change or an APK rebuild:
+ *   GROQ_PRIMARY_MODEL  (default openai/gpt-oss-120b)
+ *   GROQ_QWEN_MODEL     (default qwen/qwen3.8-27b)
  */
 
 import { OpenAICompatibleBase, isPlaceholder } from './openai-compatible-base.js';
@@ -10,26 +15,41 @@ import type { ModelDescriptor, ProviderAdapter, ProviderId } from '../types.js';
 
 const BASE_URL = process.env.GROQ_BASE_URL?.trim() || 'https://api.groq.com/openai/v1';
 
+const PRIMARY_MODEL = process.env.GROQ_PRIMARY_MODEL?.trim() || 'openai/gpt-oss-120b';
+const QWEN_MODEL = process.env.GROQ_QWEN_MODEL?.trim() || 'qwen/qwen3.8-27b';
+
 const MODELS: ModelDescriptor[] = [
   {
-    id: 'groq:openai/gpt-oss-120b',
+    id: `groq:${PRIMARY_MODEL}`,
     provider: 'groq',
-    vendorModel: 'openai/gpt-oss-120b',
+    vendorModel: PRIMARY_MODEL,
     displayName: 'GPT-OSS 120B (Groq)',
     capabilities: ['text', 'reasoning', 'tools', 'streaming'],
     contextWindow: 131072,
     freeEligible: true,
     priority: 0,
+    licence: 'open-weight',
+    licenceName: 'Apache-2.0',
+    parametersB: 117,
+    vision: false,
+    parallelTools: true,
+    structuredOutput: true,
   },
   {
-    id: 'groq:qwen/qwen3-27b',
+    id: `groq:${QWEN_MODEL}`,
     provider: 'groq',
-    vendorModel: 'qwen/qwen3-27b',
+    vendorModel: QWEN_MODEL,
     displayName: 'Qwen 3.8 27B (Groq)',
-    capabilities: ['text', 'reasoning', 'tools', 'streaming'],
+    capabilities: ['text', 'reasoning', 'vision', 'tools', 'streaming'],
     contextWindow: 131072,
     freeEligible: true,
     priority: 1,
+    licence: 'open-weight',
+    licenceName: 'Apache-2.0',
+    parametersB: 27,
+    vision: true,
+    parallelTools: true,
+    structuredOutput: true,
   },
   {
     id: 'groq:llama-3.3-70b-versatile',
@@ -40,6 +60,25 @@ const MODELS: ModelDescriptor[] = [
     contextWindow: 131072,
     freeEligible: true,
     priority: 2,
+    licence: 'open-weight',
+    licenceName: 'Llama 3.3 Community',
+    parametersB: 70,
+    parallelTools: true,
+    structuredOutput: true,
+  },
+  {
+    id: 'groq:llama-3.1-8b-instant',
+    provider: 'groq',
+    vendorModel: 'llama-3.1-8b-instant',
+    displayName: 'Llama 3.1 8B Instant (Groq)',
+    capabilities: ['text', 'tools', 'streaming'],
+    contextWindow: 131072,
+    freeEligible: true,
+    priority: 3,
+    licence: 'open-weight',
+    licenceName: 'Llama 3.1 Community',
+    parametersB: 8,
+    structuredOutput: true,
   },
 ];
 

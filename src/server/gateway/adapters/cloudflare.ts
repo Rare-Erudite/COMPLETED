@@ -26,6 +26,9 @@ const MODELS: ModelDescriptor[] = [
     contextWindow: 24000,
     freeEligible: true,
     priority: 0,
+    licence: 'open-weight',
+    licenceName: 'Llama 3.3 Community',
+    parametersB: 70,
   },
   {
     id: 'cloudflare:@cf/qwen/qwen2.5-coder-32b-instruct',
@@ -36,6 +39,9 @@ const MODELS: ModelDescriptor[] = [
     contextWindow: 32768,
     freeEligible: true,
     priority: 1,
+    licence: 'open-weight',
+    licenceName: 'Apache-2.0',
+    parametersB: 32,
   },
 ];
 

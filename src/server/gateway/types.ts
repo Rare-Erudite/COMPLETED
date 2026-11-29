@@ -11,6 +11,10 @@ export type ProviderId =
   | 'cloudflare'
   | 'openrouter'
   | 'ollama-cloud'
+  | 'huggingface'
+  | 'cerebras'
+  | 'sambanova'
+  | 'nvidia'
   | 'gemini'
   | 'anthropic'
   | 'openai'
@@ -41,6 +45,9 @@ export type ConnectionState =
 
 export type Capability = 'text' | 'reasoning' | 'vision' | 'tools' | 'streaming';
 
+/** Whether a model's weights are open or the vendor's own proprietary model. */
+export type ModelLicence = 'open-weight' | 'proprietary';
+
 export interface ModelDescriptor {
   /** Stable id used in routing and in the API, e.g. `groq:openai/gpt-oss-120b`. */
   id: string;
@@ -59,6 +66,18 @@ export interface ModelDescriptor {
   freeEligible: boolean;
   /** Lower number = tried earlier within the same provider. */
   priority: number;
+  /** Open-weight vs proprietary, for the model-management catalogue. */
+  licence?: ModelLicence;
+  /** SPDX-ish licence label where the vendor publishes one (e.g. `Apache-2.0`). */
+  licenceName?: string;
+  /** Parameter count in billions, when published. */
+  parametersB?: number;
+  /** True when the model accepts image input. Mirrors `capabilities.includes('vision')`. */
+  vision?: boolean;
+  /** True when the model supports parallel tool calls. */
+  parallelTools?: boolean;
+  /** True when the model supports JSON/schema-constrained output. */
+  structuredOutput?: boolean;
 }
 
 export interface ChatMessage {
@@ -66,6 +85,8 @@ export interface ChatMessage {
   content: string;
   name?: string;
   toolCallId?: string;
+  /** Optional image parts (data URL or https URL) for vision-capable models. */
+  images?: string[];
 }
 
 export interface ToolDefinition {
@@ -85,13 +106,17 @@ export interface GatewayRequest {
   /** Optional explicit model id (`provider:model`). Honoured only if free-eligible. */
   model?: string;
   /** Task hint used by the router when no model is pinned. */
-  task?: 'chat' | 'reasoning' | 'vision' | 'tools' | 'summarise';
+  task?: 'chat' | 'reasoning' | 'vision' | 'tools' | 'summarise' | 'coding';
   temperature?: number;
   maxTokens?: number;
   tools?: ToolDefinition[];
   stream?: boolean;
   /** Caller-supplied correlation id; generated when absent. */
   requestId?: string;
+  /** Reasoning effort hint for models that support it (GPT-OSS, Qwen). */
+  reasoningEffort?: 'low' | 'medium' | 'high';
+  /** Ask for a JSON object response where the model supports it. */
+  jsonMode?: boolean;
 }
 
 export interface Usage {
@@ -135,6 +160,8 @@ export interface ProviderHealth {
   reachable: boolean;
   detail: string;
   checkedAt: string;
+  /** Round-trip of the probe in ms, when it completed. */
+  latencyMs?: number;
 }
 
 export interface ProviderStatus {
@@ -144,6 +171,16 @@ export interface ProviderStatus {
   requiredEnv: string[];
   models: ModelDescriptor[];
   detail: string;
+  /** Where the operator generates a key, for the UI's "add credential" panel. */
+  keyUrl?: string;
+  /** Whether genuine free inference exists on this provider. */
+  freeTier: boolean;
+  /** Whether a payment method / billing activation is required. */
+  requiresBilling: boolean;
+  /** Last successful inference timestamp in this process, if any. */
+  lastSuccessAt?: string;
+  /** Rolling average latency in ms, if any request has completed. */
+  avgLatencyMs?: number;
 }
 
 /**

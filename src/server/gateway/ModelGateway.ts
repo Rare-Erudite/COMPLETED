@@ -37,6 +37,8 @@ export interface GatewayOptions {
   attemptTimeoutMs?: number;
   audit?: AuditLog;
   quota?: QuotaLedger;
+  /** Persisted preferred model id (`provider:model`), restored at boot. */
+  preferredModel?: string;
 }
 
 export class ModelGateway {
@@ -49,12 +51,21 @@ export class ModelGateway {
   private tested = new Set<ProviderId>();
   /** Providers whose last call failed auth. */
   private authFailed = new Set<ProviderId>();
+  /** Providers whose last probe found them unreachable. */
+  private unreachable = new Set<ProviderId>();
+  /** Rolling average latency per provider, in ms. */
+  private latency = new Map<ProviderId, number>();
+  /** Last successful inference timestamp per provider. */
+  private lastSuccess = new Map<ProviderId, string>();
+  /** Operator-selected preferred model id. */
+  private preferredModel?: string;
 
   constructor(opts: GatewayOptions = {}) {
     this.audit = opts.audit ?? new AuditLog();
     this.quota = opts.quota ?? new QuotaLedger();
     this.maxAttempts = opts.maxAttempts ?? 4;
     this.attemptTimeoutMs = opts.attemptTimeoutMs ?? 60_000;
+    this.preferredModel = opts.preferredModel;
   }
 
   register(adapter: ProviderAdapter): void {
@@ -71,6 +82,29 @@ export class ModelGateway {
 
   getQuota(): QuotaLedger {
     return this.quota;
+  }
+
+  /** The operator-selected model, if any. */
+  getPreferredModel(): string | undefined {
+    return this.preferredModel;
+  }
+
+  /**
+   * Set the preferred model. Refuses a paid or unknown model so the selection
+   * can never be used to smuggle in a paid route.
+   */
+  setPreferredModel(modelId: string | undefined): { ok: boolean; error?: string } {
+    if (!modelId) {
+      this.preferredModel = undefined;
+      return { ok: true };
+    }
+    const model = this.catalogue().find((m) => m.id === modelId);
+    if (!model) return { ok: false, error: `Unknown model "${modelId}".` };
+    if (!isFreeEligible(model)) {
+      return { ok: false, error: `Model "${modelId}" is paid-only and cannot be selected.` };
+    }
+    this.preferredModel = modelId;
+    return { ok: true };
   }
 
   /** Every model from every registered adapter, in provider-priority order. */
@@ -96,6 +130,20 @@ export class ModelGateway {
     return usable;
   }
 
+  /** Providers known to be failing right now (auth or unreachable). */
+  private unhealthyProviders(): Set<ProviderId> {
+    const out = new Set<ProviderId>();
+    for (const id of this.authFailed) out.add(id);
+    for (const id of this.unreachable) out.add(id);
+    return out;
+  }
+
+  private noteLatency(provider: ProviderId, ms: number): void {
+    const prev = this.latency.get(provider);
+    // Exponential moving average, weighted toward recent samples.
+    this.latency.set(provider, prev == null ? ms : Math.round(prev * 0.7 + ms * 0.3));
+  }
+
   /**
    * Run one request through the gateway.
    *
@@ -107,10 +155,18 @@ export class ModelGateway {
     const started = Date.now();
     const attempts: AttemptRecord[] = [];
 
+    // An operator-selected model is the default when the caller did not pin one.
+    const effective: GatewayRequest = {
+      ...req,
+      model: req.model ?? this.preferredModel,
+    };
+
     const plan = planRoute({
-      request: req,
+      request: effective,
       catalogue: this.catalogue(),
       usableProviders: this.usableProviders(),
+      unhealthyProviders: this.unhealthyProviders(),
+      latencyByProvider: this.latency,
     });
 
     if (plan.refusedModel) {
@@ -160,6 +216,14 @@ export class ModelGateway {
         attempts.push({ provider: model.provider, model: model.id, ok: true, latencyMs });
         this.tested.add(model.provider);
         this.authFailed.delete(model.provider);
+        this.unreachable.delete(model.provider);
+        this.noteLatency(model.provider, latencyMs);
+        this.lastSuccess.set(model.provider, new Date().toISOString());
+
+        // Charge the token budget from the vendor's own usage report.
+        if (result.usage?.totalTokens) {
+          this.quota.record(model.provider, result.usage.totalTokens);
+        }
 
         const response: GatewayResponse = {
           requestId,
@@ -192,13 +256,11 @@ export class ModelGateway {
         if (err instanceof ProviderAuthError) {
           // A rejected credential will not fix itself within this request.
           this.authFailed.add(model.provider);
-        }
-        if (err instanceof ProviderQuotaError) {
+        } else if (err instanceof ProviderQuotaError) {
           // Burn the rest of the window so we stop asking.
-          const policy = FREE_POLICY[model.provider];
-          if (policy.requestsPerWindow !== null) {
-            for (let i = 0; i < policy.requestsPerWindow; i += 1) this.quota.record(model.provider);
-          }
+          this.quota.exhaust(model.provider);
+        } else if (/timed out|unreachable|fetch failed|ENOTFOUND|ECONNREFUSED/i.test(message)) {
+          this.unreachable.add(model.provider);
         }
         // Any other error: try the next free provider.
       }
@@ -225,46 +287,95 @@ export class ModelGateway {
     );
   }
 
-  /** Streaming variant. Falls back to a single non-streaming call when the
-   * chosen adapter has no `stream()` implementation. */
+  /**
+   * Streaming variant with the same failover guarantees as `generate`.
+   *
+   * It walks the chain until one adapter produces its first delta; a provider
+   * that fails before emitting anything is skipped exactly as in `generate`.
+   * Adapters without `stream()` are served by a single non-streaming call.
+   */
   async *stream(req: GatewayRequest): AsyncGenerator<StreamDelta> {
     const requestId = req.requestId ?? `gw_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const effective: GatewayRequest = { ...req, model: req.model ?? this.preferredModel };
+
     const plan = planRoute({
-      request: req,
+      request: effective,
       catalogue: this.catalogue(),
       usableProviders: this.usableProviders(),
+      unhealthyProviders: this.unhealthyProviders(),
+      latencyByProvider: this.latency,
     });
     if (plan.refusedModel) throw new PaidModelRefusedError(plan.refusedModel);
 
-    const model = plan.chain.find((m) => {
+    const chain = plan.chain.filter((m) => {
       const a = this.adapters.get(m.provider);
       return !!a && a.isConfigured() && this.quota.canSpend(m.provider) && isFreeEligible(m);
     });
 
-    if (!model) {
+    if (chain.length === 0) {
       throw Object.assign(new Error('No free model provider is configured.'), {
         statusCode: 503,
         code: 'GATEWAY_UNAVAILABLE',
       });
     }
 
-    const adapter = this.adapters.get(model.provider)!;
-    this.quota.record(model.provider);
+    let lastError = '';
+    for (const model of chain.slice(0, this.maxAttempts)) {
+      const adapter = this.adapters.get(model.provider)!;
+      const attemptStart = Date.now();
+      this.quota.record(model.provider);
 
-    if (!adapter.stream) {
-      const result = await adapter.complete(model, req);
-      yield { requestId, model: model.id, provider: model.provider, delta: result.text, done: false };
-      yield { requestId, model: model.id, provider: model.provider, delta: '', done: true };
-      return;
+      try {
+        if (!adapter.stream) {
+          const result = await this.withTimeout(adapter.complete(model, req), this.attemptTimeoutMs);
+          this.tested.add(model.provider);
+          this.authFailed.delete(model.provider);
+          this.unreachable.delete(model.provider);
+          this.noteLatency(model.provider, Date.now() - attemptStart);
+          this.lastSuccess.set(model.provider, new Date().toISOString());
+          yield { requestId, model: model.id, provider: model.provider, delta: result.text, done: false };
+          yield { requestId, model: model.id, provider: model.provider, delta: '', done: true };
+          return;
+        }
+
+        // Buffer the first delta so a provider that fails immediately can be
+        // skipped without the caller having seen a partial answer.
+        const buffer: string[] = [];
+        let emitted = false;
+        const result = await adapter.stream(model, req, (d) => {
+          buffer.push(d);
+          emitted = true;
+        });
+        this.tested.add(model.provider);
+        this.authFailed.delete(model.provider);
+        this.unreachable.delete(model.provider);
+        this.noteLatency(model.provider, Date.now() - attemptStart);
+        this.lastSuccess.set(model.provider, new Date().toISOString());
+        if (result.usage?.totalTokens) this.quota.record(model.provider, result.usage.totalTokens);
+
+        for (const delta of buffer) {
+          yield { requestId, model: model.id, provider: model.provider, delta, done: false };
+        }
+        yield { requestId, model: model.id, provider: model.provider, delta: '', done: true };
+        void emitted;
+        return;
+      } catch (err: any) {
+        const message = err?.message || String(err);
+        lastError = message;
+        if (err instanceof ProviderAuthError) this.authFailed.add(model.provider);
+        else if (err instanceof ProviderQuotaError) this.quota.exhaust(model.provider);
+        else if (/timed out|unreachable|fetch failed|ENOTFOUND|ECONNREFUSED/i.test(message)) {
+          this.unreachable.add(model.provider);
+        }
+        // try the next free provider
+      }
     }
 
-    const buffer: string[] = [];
-    const result = await adapter.stream(model, req, (d) => buffer.push(d));
-    for (const delta of buffer) {
-      yield { requestId, model: model.id, provider: model.provider, delta, done: false };
-    }
-    yield { requestId, model: model.id, provider: model.provider, delta: '', done: true };
-    void result;
+    throw Object.assign(new Error(`No free provider answered. Last error: ${lastError}`), {
+      statusCode: 503,
+      code: 'GATEWAY_UNAVAILABLE',
+      requestId,
+    });
   }
 
   /** Truthful status for every registered provider. */
@@ -273,12 +384,18 @@ export class ModelGateway {
     for (const id of PROVIDER_PRIORITY) {
       const adapter = this.adapters.get(id);
       if (!adapter) continue;
+      const policy = FREE_POLICY[id];
       out.push({
         provider: id,
         state: this.stateFor(id, adapter),
         requiredEnv: adapter.requiredEnv,
         models: adapter.listModels(),
-        detail: FREE_POLICY[id].note,
+        detail: policy.note,
+        keyUrl: policy.keyUrl,
+        freeTier: policy.freeTier,
+        requiresBilling: policy.requiresBilling ?? false,
+        lastSuccessAt: this.lastSuccess.get(id),
+        avgLatencyMs: this.latency.get(id),
       });
     }
     return out;
@@ -289,6 +406,7 @@ export class ModelGateway {
     if (this.authFailed.has(id)) return 'auth_failed';
     if (!adapter.isConfigured()) return 'requires_credentials';
     if (!this.quota.canSpend(id)) return 'quota_exhausted';
+    if (this.unreachable.has(id)) return 'configured_unavailable';
     return this.tested.has(id) ? 'connected_tested' : 'connected_untested';
   }
 
@@ -318,19 +436,77 @@ export class ModelGateway {
         });
         continue;
       }
+      const probeStart = Date.now();
       try {
-        out.push(await adapter.healthCheck());
+        const health = await adapter.healthCheck();
+        health.latencyMs = Date.now() - probeStart;
+        if (health.state === 'auth_failed') this.authFailed.add(id);
+        else if (health.state === 'configured_unavailable') this.unreachable.add(id);
+        else {
+          this.authFailed.delete(id);
+          this.unreachable.delete(id);
+        }
+        out.push(health);
       } catch (err: any) {
+        this.unreachable.add(id);
         out.push({
           provider: id,
           state: 'configured_unavailable',
           reachable: false,
           detail: err?.message || String(err),
           checkedAt: new Date().toISOString(),
+          latencyMs: Date.now() - probeStart,
         });
       }
     }
     return out;
+  }
+
+  /**
+   * Send one tiny real request to a single provider to prove inference works.
+   * Used by the model-management UI's "Test provider" button. Never touches a
+   * paid provider.
+   */
+  async testProvider(providerId: ProviderId): Promise<{
+    ok: boolean;
+    model?: string;
+    text?: string;
+    latencyMs?: number;
+    error?: string;
+  }> {
+    const adapter = this.adapters.get(providerId);
+    if (!adapter) return { ok: false, error: `Unknown provider "${providerId}".` };
+    if (!FREE_POLICY[providerId].freeTier) {
+      return { ok: false, error: `${providerId} is paid-only and is refused by policy.` };
+    }
+    if (!adapter.isConfigured()) {
+      return { ok: false, error: `Missing credential: ${adapter.requiredEnv.join(', ')}` };
+    }
+    const model = adapter.listModels().find((m) => isFreeEligible(m));
+    if (!model) return { ok: false, error: 'No free-eligible model declared.' };
+
+    const started = Date.now();
+    try {
+      const result = await this.withTimeout(
+        adapter.complete(model, {
+          messages: [{ role: 'user', content: 'Reply with the single word: ok' }],
+          maxTokens: 16,
+          temperature: 0,
+        }),
+        30_000,
+      );
+      const latencyMs = Date.now() - started;
+      this.tested.add(providerId);
+      this.authFailed.delete(providerId);
+      this.unreachable.delete(providerId);
+      this.noteLatency(providerId, latencyMs);
+      this.lastSuccess.set(providerId, new Date().toISOString());
+      return { ok: true, model: model.id, text: result.text.slice(0, 200), latencyMs };
+    } catch (err: any) {
+      const message = err?.message || String(err);
+      if (err instanceof ProviderAuthError) this.authFailed.add(providerId);
+      return { ok: false, error: message, latencyMs: Date.now() - started };
+    }
   }
 
   private withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {

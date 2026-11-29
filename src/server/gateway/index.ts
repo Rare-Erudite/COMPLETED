@@ -10,6 +10,10 @@ import { GroqAdapter } from './adapters/groq.js';
 import { CloudflareAdapter } from './adapters/cloudflare.js';
 import { OpenRouterAdapter } from './adapters/openrouter.js';
 import { OllamaCloudAdapter } from './adapters/ollama-cloud.js';
+import { HuggingFaceAdapter } from './adapters/huggingface.js';
+import { CerebrasAdapter } from './adapters/cerebras.js';
+import { SambaNovaAdapter } from './adapters/sambanova.js';
+import { NvidiaAdapter } from './adapters/nvidia.js';
 import { GeminiAdapter } from './adapters/gemini.js';
 import { AnthropicAdapter } from './adapters/anthropic.js';
 import { OpenAIAdapter } from './adapters/openai.js';
@@ -32,8 +36,12 @@ export function createGateway(opts: GatewayOptions = {}): GatewayBundle {
   const local = new LocalAdapter();
 
   gateway.register(new GroqAdapter());
+  gateway.register(new CerebrasAdapter());
   gateway.register(new CloudflareAdapter());
+  gateway.register(new SambaNovaAdapter());
+  gateway.register(new NvidiaAdapter());
   gateway.register(new OpenRouterAdapter());
+  gateway.register(new HuggingFaceAdapter());
   gateway.register(new OllamaCloudAdapter());
   gateway.register(new GeminiAdapter());
   gateway.register(new AnthropicAdapter());

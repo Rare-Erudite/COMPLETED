@@ -21,6 +21,9 @@ const MODELS: ModelDescriptor[] = [
     contextWindow: 131072,
     freeEligible: true,
     priority: 0,
+    licence: 'open-weight',
+    licenceName: 'Llama 3.3 Community',
+    parametersB: 70,
   },
   {
     id: 'openrouter:qwen/qwen-2.5-72b-instruct:free',
@@ -31,6 +34,9 @@ const MODELS: ModelDescriptor[] = [
     contextWindow: 32768,
     freeEligible: true,
     priority: 1,
+    licence: 'open-weight',
+    licenceName: 'Apache-2.0',
+    parametersB: 72,
   },
   {
     id: 'openrouter:google/gemma-3-27b-it:free',
@@ -41,6 +47,10 @@ const MODELS: ModelDescriptor[] = [
     contextWindow: 131072,
     freeEligible: true,
     priority: 2,
+    licence: 'open-weight',
+    licenceName: 'Gemma Terms',
+    parametersB: 27,
+    vision: true,
   },
 ];
 
