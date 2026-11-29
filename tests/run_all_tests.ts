@@ -64,6 +64,7 @@ import { runGeminiModelSelectionTests } from './test_gemini_model_selection.js';
 import { runSchedulerCapabilityTests } from './test_scheduler_capability.js';
 import { runCompletionPhaseTests } from './test_completion_phase.js';
 import { runNaturalLanguageTests } from './test_natural_language_e2e.js';
+import { runGatewayTests } from './test_gateway.js';
 
 function findFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -253,6 +254,8 @@ async function main() {
     }
     console.log();
     await runContentEngineTests();
+    console.log();
+    await runGatewayTests();
     console.log();
     await runChatPipelineTests();
     await runDeviceActionTests();

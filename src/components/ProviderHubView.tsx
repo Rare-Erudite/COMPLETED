@@ -15,6 +15,7 @@ export function ProviderHubView({ onProviderChanged }: ProviderHubViewProps) {
   const [activeProvider, setActiveProvider] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [switching, setSwitching] = useState<string | null>(null);
+  const [gateway, setGateway] = useState<any[]>([]);
 
   const fetchProviders = async () => {
     setLoading(true);
@@ -30,8 +31,19 @@ export function ProviderHubView({ onProviderChanged }: ProviderHubViewProps) {
     }
   };
 
+  const fetchGateway = async () => {
+    try {
+      const res = await apiFetch('/api/v1/gateway/status');
+      const data = await res.json();
+      setGateway(data.providers || []);
+    } catch (err: any) {
+      console.error(err);
+    }
+  };
+
   useEffect(() => {
     fetchProviders();
+    fetchGateway();
   }, []);
 
   const handleSetActive = async (id: string) => {
@@ -68,6 +80,60 @@ export function ProviderHubView({ onProviderChanged }: ProviderHubViewProps) {
           </div>
         </div>
       </div>
+
+      {gateway.length > 0 && (
+        <div className="border border-slate-800 rounded-xl bg-slate-900/40 p-6 backdrop-blur space-y-4">
+          <div className="flex items-center gap-3">
+            <div className="p-2 rounded-lg bg-emerald-950 text-emerald-400 border border-emerald-800">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-lg font-bold text-white">Central Model Gateway</h2>
+              <p className="text-xs text-slate-400">
+                Every model call goes through one gateway. Only free-eligible models are ever used;
+                paid providers are refused in code.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+            {gateway.map((g) => {
+              const stateLabel: Record<string, string> = {
+                connected_tested: 'Connected · tested',
+                connected_untested: 'Connected · untested',
+                configured_unavailable: 'Configured · unreachable',
+                requires_credentials: 'Needs credentials',
+                quota_exhausted: 'Free quota spent',
+                auth_failed: 'Credential rejected',
+                paid_blocked: 'Paid · blocked',
+                disconnected: 'Disconnected',
+              };
+              const ok = g.state === 'connected_tested' || g.state === 'connected_untested';
+              return (
+                <div key={g.provider} className="border border-slate-800 rounded-lg p-3 bg-slate-950/40 space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-white">{g.provider}</span>
+                    {ok ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                    ) : (
+                      <XCircle className="w-3.5 h-3.5 text-slate-500" />
+                    )}
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-400">
+                    {stateLabel[g.state] || g.state}
+                  </div>
+                  {g.state === 'requires_credentials' && g.requiredEnv?.length > 0 && (
+                    <div className="text-[10px] font-mono text-amber-400/90 break-all">
+                      {g.requiredEnv.join(', ')}
+                    </div>
+                  )}
+                  <div className="text-[10px] text-slate-500">{g.models?.length ?? 0} models</div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {providers.map((p) => {

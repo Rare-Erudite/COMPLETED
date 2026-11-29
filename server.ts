@@ -618,6 +618,12 @@ const PUBLIC_API_PATHS = new Set([
   '/api/intelligence/status', '/api/integration/rare-intelligence',
   '/api/v1/engine/health', '/api/v1/engine/status', '/api/v1/providers/available',
   '/api/v1/providers/local-status',
+  // Gateway status/models/health are read-only and expose no secrets — only
+  // provider names, states and model ids. They sit alongside the provider
+  // status routes above so the UI can render truthful state before sign-in.
+  // `/api/v1/gateway/select` is NOT public: it mutates the preferred provider
+  // and re-checks developer authorization inside the route.
+  '/api/v1/gateway/status', '/api/v1/gateway/models', '/api/v1/gateway/health',
   // Keep the existing explicit 403 response for this privileged status endpoint.
   '/api/developer/status',
   '/api/user/guest-session', '/api/user/signup', '/api/user/login',
@@ -2869,6 +2875,82 @@ app.post('/api/v1/providers/load-local', async (_req, res) => {
 //   • local-ollama       — an Ollama daemon on the host
 //   • local-llamacpp     — a llama.cpp `llama-server` on the host
 // Nothing here is reported as ready unless a real probe succeeded.
+// -----------------------------------------------------------------------------
+// Central Model Gateway
+//
+// The gateway is the single path to every model. These routes expose its
+// truthful state: which providers are configured, which are free-eligible,
+// which have actually answered, and what the free allowance looks like.
+// -----------------------------------------------------------------------------
+
+app.get('/api/v1/gateway/status', async (_req, res) => {
+  try {
+    const gateway = providerRegistry.getGateway();
+    res.json({
+      success: true,
+      providers: gateway.status(),
+      quota: gateway.getQuota().snapshotAll(),
+      recent: gateway.getAudit().recent(20),
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: { message: err.message } });
+  }
+});
+
+app.get('/api/v1/gateway/models', async (_req, res) => {
+  try {
+    const gateway = providerRegistry.getGateway();
+    const catalogue = gateway.catalogue();
+    const statuses = gateway.status();
+    const usable = new Set(
+      statuses
+        .filter((s) => s.state === 'connected_tested' || s.state === 'connected_untested')
+        .map((s) => s.provider),
+    );
+    res.json({
+      success: true,
+      total: catalogue.length,
+      eligible: catalogue.filter((m) => m.freeEligible && usable.has(m.provider)).length,
+      models: catalogue,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: { message: err.message } });
+  }
+});
+
+app.get('/api/v1/gateway/health', async (_req, res) => {
+  try {
+    const gateway = providerRegistry.getGateway();
+    res.json({ success: true, health: await gateway.health() });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: { message: err.message } });
+  }
+});
+
+// Server-side provider selection. Changing the preferred provider never needs an
+// APK rebuild: the phone only ever talks to this backend.
+app.post('/api/v1/gateway/select', async (req, res) => {
+  if (!(await isDeveloperSessionAuthorized(req))) {
+    return res.status(403).json({ error: { message: 'Developer authorization required.' } });
+  }
+  const providerId = typeof req.body?.providerId === 'string' ? req.body.providerId.trim() : '';
+  const gateway = providerRegistry.getGateway();
+  const known = gateway.status().map((s) => s.provider);
+  if (!providerId || !known.includes(providerId as any)) {
+    return res.status(400).json({
+      error: { message: `Unknown provider. Known: ${known.join(', ')}` },
+    });
+  }
+  const target = gateway.status().find((s) => s.provider === providerId)!;
+  if (target.state === 'paid_blocked') {
+    return res.status(409).json({
+      error: { message: `${providerId} is paid-only and cannot be selected.` },
+    });
+  }
+  providerRegistry.setPreferredProvider(providerId);
+  return res.json({ success: true, preferredProvider: providerRegistry.getPreferredProvider() });
+});
+
 app.get('/api/v1/providers/local-status', async (_req, res) => {
   try {
     const [transformersInfo, ollamaInfo, llamacppInfo] = await Promise.all([
