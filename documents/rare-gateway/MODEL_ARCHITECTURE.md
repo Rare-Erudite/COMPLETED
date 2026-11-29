@@ -1,40 +1,64 @@
 # MODEL_ARCHITECTURE
 
-Branch: `feat/central-model-gateway` · Commit: `5536245` · Date: 2026-11-29
+**Branch:** `feat/central-model-gateway`
+**Commits:** `74c98bf` (gateway core), `9ba961d` (docs), `6774bc9` (multi-provider + routing + UI)
+**Base:** `1c56c6e` (origin/main)
 
-## Shape
+## The shape
 
 ```
-Android app / Web UI
-        │  (HTTPS, session cookie + CSRF)
+Android app / web client
+        │  (HTTPS, session-authenticated)
         ▼
-RARE backend (server.ts)
-        │  providerRegistry.generateOnline()
+RARE backend (server.ts, Express)
+        │
         ▼
-Central Model Gateway (src/server/gateway)
-        │  router → quota → adapter
+ProviderRegistry.generateOnline() / streamOnline()
+        │
         ▼
-Groq · Cloudflare Workers AI · OpenRouter · Ollama Cloud · Gemini · Anthropic · OpenAI · Local
+ModelGateway  ──►  router.planRoute()  ──►  ordered free-only chain
+        │
+        ├─► GroqAdapter          (GPT-OSS 120B primary, Qwen 3.8 27B)
+        ├─► CerebrasAdapter
+        ├─► CloudflareAdapter    (Workers AI, neuron budget)
+        ├─► SambaNovaAdapter
+        ├─► NvidiaAdapter        (NIM)
+        ├─► OpenRouterAdapter    (:free variants only)
+        ├─► HuggingFaceAdapter
+        ├─► OllamaCloudAdapter
+        ├─► GeminiAdapter
+        ├─► AnthropicAdapter     (paid_blocked)
+        ├─► OpenAIAdapter        (paid_blocked)
+        └─► LocalAdapter         (delegates to ONNX / Ollama / llama.cpp)
 ```
 
-The gateway is the single path to every model. The frontend and the Android app
-never call a provider directly; all provider secrets stay server-side.
+## Invariants enforced in code
 
-## Components
+1. **One path.** Every model call — chat, streaming chat, assistant, research,
+   builder, tools — goes through `ModelGateway`. The frontend and the APK never
+   call a provider directly and never hold a provider key.
+2. **Free only.** `FREE_POLICY` marks a provider paid-only; the router filters
+   it out and the gateway refuses it a second time even when explicitly
+   requested (`PaidModelRefusedError`). There is no code path that can reach a
+   paid model.
+3. **Truthful state.** `ConnectionState` has eight values and each means exactly
+   what it says. A provider is `connected_tested` only after a real request
+   succeeded in this process.
+4. **Bounded failover.** At most `maxAttempts` (default 4) providers are tried
+   per request; a 429 burns the window, an auth failure is remembered, a
+   timeout/unreachable marks the provider unhealthy.
+5. **No silent downgrade.** The response carries the model that actually
+   answered, and the chat stream emits a `model` event so the UI can show it.
 
-| File | Responsibility |
+## Files
+
+| File | Role |
 |---|---|
-| `gateway/types.ts` | One `ProviderAdapter` interface, `ModelDescriptor`, `GatewayRequest/Response`, truthful `ConnectionState`. |
-| `gateway/quota.ts` | Free-tier policy per provider + `QuotaLedger` that refuses spend past the limit. |
-| `gateway/audit.ts` | Per-request audit trail with secret redaction. |
-| `gateway/router.ts` | Task/capability/priority routing; never returns a paid model. |
-| `gateway/ModelGateway.ts` | Orchestrator: eligibility, bounded failover, status, health. |
-| `gateway/adapters/*` | One adapter per vendor wire format. |
-| `gateway/index.ts` | Factory that registers every adapter. |
-
-## Guarantees enforced in code
-- A model with `freeEligible=false` is never sent a request.
-- A provider whose free quota is exhausted is skipped, not retried.
-- Failover is bounded (`maxAttempts`, default 4) and only moves to another free provider.
-- The response always names the model that actually answered.
-- Every attempt is recorded; secrets are redacted before logging.
+| `src/server/gateway/types.ts` | Shared shapes, `ProviderAdapter` interface, typed errors |
+| `src/server/gateway/quota.ts` | `FREE_POLICY` + multi-window `QuotaLedger` |
+| `src/server/gateway/router.ts` | Pure routing: capability, health, latency, priority |
+| `src/server/gateway/ModelGateway.ts` | Catalogue, failover, streaming, status, health, test |
+| `src/server/gateway/audit.ts` | Bounded audit ring buffer + secret redaction |
+| `src/server/gateway/adapters/*.ts` | One file per vendor |
+| `src/server/providers/ProviderRegistry.ts` | Wires the gateway into the app; local delegate |
+| `src/components/ProviderHubView.tsx` | Model-management UI |

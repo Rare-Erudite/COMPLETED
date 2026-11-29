@@ -1,33 +1,55 @@
 # MODEL_ROUTING_AND_FAILOVER_REPORT
 
-Branch: `feat/central-model-gateway` · Commit: `5536245`
+## Routing (`src/server/gateway/router.ts`)
 
-## Routing (`gateway/router.ts`)
-1. An explicit model id wins if it is free-eligible and in quota.
-2. Otherwise the task kind picks the best free model by capability score
-   (reasoning, coding, agentic, vision, research, documents, offline).
-3. Remaining free, configured, in-quota models form the failover chain, ordered
-   by task fit then provider priority.
-4. Local inference is always last.
+`planRoute()` is pure — no network, no side effects. It returns an ordered chain
+of free-eligible models.
 
-Provider priority is configurable via `RARE_PROVIDER_PRIORITY`
-(default: groq, cloudflare, openrouter, ollama-cloud, gemini, local).
+Ranking precedence (after the health fix in `6774bc9`):
 
-## Failover (`gateway/ModelGateway.ts`)
-- Bounded to `maxAttempts` (default 4).
-- On `auth` error the provider is marked failed and skipped for the session.
-- On `rate_limit`/`quota` the provider's window is marked spent.
-- After all remote free models fail, local inference is tried.
-- If nothing works, a typed `GatewayError` is thrown — success is never reported
-  when inference failed.
+1. **Health** — a provider known to be failing (auth failure or unreachable)
+   sinks below every healthy provider. This is what makes failover actually
+   fail over instead of retrying a dead provider first.
+2. **Provider priority** — Groq → Cerebras → Cloudflare → SambaNova → NVIDIA →
+   OpenRouter → Hugging Face → Ollama Cloud → Gemini → local.
+3. **Usable** — configured and inside quota before unusable.
+4. **Latency** — when both providers have a measurement and differ by >250 ms,
+   the faster one wins.
+5. **Model priority** — the model's own declared order.
 
-## Zero-cost enforcement
-- `freeEligible=false` models are refused at routing and again at send time.
-- `QuotaLedger.canSpend()` returns false for paid-only providers (limit 0).
-- No code path upgrades a provider, buys credits, or falls back to a paid model.
+Task → capability mapping: `reasoning` → `reasoning`; `vision` → `vision`;
+`tools` → `tools`; `coding`/`summarise`/`chat` → `text`. A request whose
+capability no model declares falls back to all free text models rather than
+failing.
 
-## Tests (all passing, `tests/test_gateway.ts`)
-- Failover from a failing provider to the next free one (reported, not hidden).
-- A paid model is refused even when explicitly requested (adapter never called).
-- Quota exhaustion stops a provider (adapter never called).
-- Provider priority orders the chain.
+## Failover (`ModelGateway.generate` / `.stream`)
+
+1. Attempt the selected primary model.
+2. Classify the failure: `ProviderAuthError` → remember `auth_failed`;
+   `ProviderQuotaError` → `quota.exhaust()`; timeout/unreachable → mark
+   unhealthy; anything else → try the next.
+3. Check remaining free quota before each attempt.
+4. Select the next eligible free provider from the chain.
+5. Bounded: at most `maxAttempts` (default 4) providers per request.
+6. If no remote free provider answers, `ProviderRegistry` falls back to the
+   local chain (ONNX → Ollama → llama.cpp).
+7. If nothing is available, a 503 with `GATEWAY_UNAVAILABLE` and the last error.
+
+Streaming has the same guarantees: a provider that throws before emitting is
+skipped, and the next free provider streams instead.
+
+## Never
+
+No upgrade, no credit purchase, no paid fallback, no infinite retry, no
+reporting success when inference failed. A paid model request throws
+`PaidModelRefusedError` and is never retried.
+
+## Verified by test
+
+- `failover reaches the next free provider and is reported`
+- `streaming fails over to the next free provider`
+- `an unhealthy provider sinks below a healthy one`
+- `a 429 burns the remaining free window`
+- `a rejected credential is recorded as auth_failed`
+- `quota exhaustion stops a provider (adapter never called)`
+- `a paid model is refused even when requested (adapter never called)`

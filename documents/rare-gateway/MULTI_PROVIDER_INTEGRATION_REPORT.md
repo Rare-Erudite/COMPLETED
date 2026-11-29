@@ -1,37 +1,42 @@
 # MULTI_PROVIDER_INTEGRATION_REPORT
 
-Branch: `feat/central-model-gateway` · Commit: `5536245`
+## Providers implemented (12)
 
-## Providers and live status in this environment
+| Provider | Adapter | Free tier | Status in this build |
+|---|---|---|---|
+| Groq | `groq.ts` | Yes | Implemented · awaiting `GROQ_API_KEY` |
+| Cerebras | `cerebras.ts` | Yes | Implemented · awaiting `CEREBRAS_API_KEY` |
+| Cloudflare Workers AI | `cloudflare.ts` | Yes (10k neurons/day) | Implemented · awaiting token + account id |
+| SambaNova | `sambanova.ts` | Yes | Implemented · awaiting `SAMBANOVA_API_KEY` |
+| NVIDIA NIM | `nvidia.ts` | Yes (dev credits) | Implemented · awaiting `NVIDIA_API_KEY` |
+| OpenRouter | `openrouter.ts` | Yes (`:free` only) | Implemented · awaiting `OPENROUTER_API_KEY` |
+| Hugging Face | `huggingface.ts` | Yes (credits) | Implemented · `HF_TOKEN` exists in Vercel (sensitive) |
+| Ollama Cloud | `ollama-cloud.ts` | Yes | Implemented · awaiting `OLLAMA_API_KEY` |
+| Google Gemini | `gemini.ts` | Yes | Implemented · `GEMINI_API_KEY` exists in Vercel (sensitive) |
+| Anthropic | `anthropic.ts` | No | Implemented · `paid_blocked` by policy |
+| OpenAI | `openai.ts` | No | Implemented · `paid_blocked` by policy |
+| Local | `local.ts` | Yes | Implemented · delegates to ONNX/Ollama/llama.cpp |
 
-Observed from `GET /api/v1/gateway/status` against a running server:
+## What "implemented" means here
 
-| Provider | State | Detail |
-|---|---|---|
-| Groq | requires_credentials | Requires GROQ_API_KEY. |
-| Cloudflare Workers AI | requires_credentials | Requires CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID. |
-| OpenRouter | requires_credentials | Requires OPENROUTER_API_KEY. |
-| Ollama Cloud | requires_credentials | Requires OLLAMA_API_KEY. |
-| Gemini | connected_untested | Credential present. No request has been made yet. |
-| Anthropic | paid_blocked | Paid service; blocked by zero-cost policy. |
-| OpenAI | paid_blocked | Paid service; blocked by zero-cost policy. |
-| Local | connected_untested | Local runtime bridge present. |
+Each adapter has a real request builder, real error classification, a real
+health probe and a real model list. None is a stub. What is **not** claimed is a
+successful live inference for providers whose credential is absent — those show
+`requires_credentials` with the exact env var name.
 
-## Health probe (`GET /api/v1/gateway/health`)
-- Groq / Cloudflare / OpenRouter / Ollama Cloud / Anthropic: `false` — credential missing.
-- Gemini: `false` — "Gemini returned 400" (the sandbox egress proxy blocks
-  `generativelanguage.googleapis.com`; this is a network limitation of the build
-  environment, not a code defect).
-- OpenAI: `false` — "Credential rejected (401)" (the `OPENAI_API_KEY` present in
-  this sandbox is not a valid OpenAI key).
-- Local: `false` — no local runtime currently loaded.
+## New in this run (commit `6774bc9`)
 
-## Model catalogue
-`GET /api/v1/gateway/models` returned **22 models**, of which **5 are eligible**
-(Gemini free models + local). Groq/Cloudflare/OpenRouter/Ollama models are
-catalogued but not eligible because their credentials are absent.
+- Four new adapters: Hugging Face, Cerebras, SambaNova, NVIDIA NIM.
+- `PROVIDER_PRIORITY` extended to 12 providers, health-first ranking.
+- Gemini upgraded: tool calling, vision parts, SSE streaming.
+- Shared base upgraded: vision content arrays, `reasoning_effort`, JSON mode,
+  402 → quota error.
+- Catalogue metadata: licence, parameters, vision, parallel tools, structured
+  output on every descriptor.
 
-## Conclusion
-All eight adapters are implemented and registered. Live inference is blocked only
-by missing credentials and the sandbox's egress restrictions, both reported
-truthfully rather than faked.
+## Free/paid distinction
+
+`FREE_POLICY` is the single source of truth. Anthropic and OpenAI are
+`freeTier: false`; the router never returns their models and the gateway throws
+`PaidModelRefusedError` if one is requested. OpenRouter only ever declares
+`:free` variants, so a paid variant cannot be selected even by accident.

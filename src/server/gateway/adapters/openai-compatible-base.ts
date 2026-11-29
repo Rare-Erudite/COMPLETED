@@ -105,7 +105,12 @@ export class OpenAICompatibleBase {
       return new ProviderAuthError(`${this.config.id} rejected the credential (${status}).`);
     }
     if (status === 402) {
-      return new ProviderQuotaError(`${this.config.id} requires payment/credit (402). Refused by policy.`);
+      // 402 means the account has no credit for this model. That is a real
+      // account limitation, not a policy refusal — report it as such so the UI
+      // shows "needs credit" rather than implying RARE blocked it.
+      return new ProviderQuotaError(
+        `${this.config.id} has no free credit for this model (402). The account needs credit or a different model.`,
+      );
     }
     if (status === 429) {
       return new ProviderQuotaError(`${this.config.id} rate limit / free allowance reached (429).`);

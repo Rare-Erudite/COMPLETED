@@ -261,6 +261,17 @@ export class ModelGateway {
           this.quota.exhaust(model.provider);
         } else if (/timed out|unreachable|fetch failed|ENOTFOUND|ECONNREFUSED/i.test(message)) {
           this.unreachable.add(model.provider);
+        } else if (/\b404\b|no longer available|not found/i.test(message)) {
+          // A retired model id. Ask the adapter to refresh its catalogue so the
+          // next request uses a live model instead of failing the same way.
+          const refreshable = adapter as any;
+          if (typeof refreshable.discoverModels === 'function') {
+            try {
+              await refreshable.discoverModels();
+            } catch {
+              // Discovery is best-effort; the chain continues either way.
+            }
+          }
         }
         // Any other error: try the next free provider.
       }

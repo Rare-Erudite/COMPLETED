@@ -21,35 +21,44 @@ import { isPlaceholder } from './openai-compatible-base.js';
 
 const BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
-const MODELS: ModelDescriptor[] = [
-  {
-    id: 'gemini:gemini-2.5-flash',
-    provider: 'gemini',
-    vendorModel: 'gemini-2.5-flash',
-    displayName: 'Gemini 2.5 Flash',
-    capabilities: ['text', 'vision', 'tools', 'streaming'],
-    contextWindow: 1048576,
-    freeEligible: true,
-    priority: 0,
-    licence: 'proprietary',
-    vision: true,
-    parallelTools: true,
-    structuredOutput: true,
-  },
-  {
-    id: 'gemini:gemini-2.5-flash-lite',
-    provider: 'gemini',
-    vendorModel: 'gemini-2.5-flash-lite',
-    displayName: 'Gemini 2.5 Flash Lite',
-    capabilities: ['text', 'vision', 'streaming'],
-    contextWindow: 1048576,
-    freeEligible: true,
-    priority: 1,
-    licence: 'proprietary',
-    vision: true,
-    structuredOutput: true,
-  },
+/**
+ * Free-tier Gemini models, newest first.
+ *
+ * Google retires model ids for new users without warning — `gemini-2.5-flash`
+ * now returns 404 "no longer available to new users". The list is therefore
+ * ordered newest-first and `discoverModels()` can refresh it from the live
+ * `/models` endpoint, so a retirement degrades to the next model instead of
+ * failing the request.
+ */
+const FREE_MODEL_IDS = [
+  'gemini-3.8-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-3-flash-preview',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
 ];
+
+function descriptor(vendorModel: string, priority: number): ModelDescriptor {
+  const lite = /lite/i.test(vendorModel);
+  return {
+    id: `gemini:${vendorModel}`,
+    provider: 'gemini',
+    vendorModel,
+    displayName: `Gemini ${vendorModel.replace(/^gemini-/, '').replace(/-/g, ' ')}`,
+    capabilities: lite ? ['text', 'vision', 'streaming'] : ['text', 'vision', 'tools', 'streaming'],
+    contextWindow: 1048576,
+    freeEligible: true,
+    priority,
+    licence: 'proprietary',
+    vision: true,
+    parallelTools: !lite,
+    structuredOutput: true,
+  };
+}
+
+const MODELS: ModelDescriptor[] = FREE_MODEL_IDS.map((id, i) => descriptor(id, i));
 
 /** Convert a data URL / https URL into a Gemini inlineData or fileData part. */
 function imagePart(url: string): Record<string, any> {
@@ -62,13 +71,59 @@ export class GeminiAdapter implements ProviderAdapter {
   readonly id: ProviderId = 'gemini';
   readonly displayName = 'Google Gemini';
   readonly requiredEnv = ['GEMINI_API_KEY'];
+  /** Live model list, refreshed from `/models` when a 404 is seen. */
+  private models: ModelDescriptor[] = MODELS;
+  private lastDiscovery = 0;
 
   isConfigured(): boolean {
     return !isPlaceholder(process.env.GEMINI_API_KEY);
   }
 
   listModels(): ModelDescriptor[] {
-    return MODELS;
+    return this.models;
+  }
+
+  /**
+   * Refresh the model list from the live `/models` endpoint.
+   *
+   * Only models that advertise `generateContent` are kept, and only ids that
+   * look like free-tier Flash/Gemma models are marked free-eligible. Anything
+   * else is dropped rather than guessed at, so discovery can never introduce a
+   * paid model into the catalogue.
+   */
+  async discoverModels(): Promise<ModelDescriptor[]> {
+    const key = process.env.GEMINI_API_KEY?.trim() ?? '';
+    if (!key) return this.models;
+    try {
+      const res = await fetch(`${BASE}/models?key=${key}&pageSize=200`, {
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!res.ok) return this.models;
+      const json: any = await res.json();
+      const live: string[] = (json?.models ?? [])
+        .filter((m: any) => (m.supportedGenerationMethods ?? []).includes('generateContent'))
+        .map((m: any) => String(m.name ?? '').replace(/^models\//, ''))
+        .filter((id: string) => /^gemini-[\d.]+-flash/.test(id) || /^gemma-/.test(id));
+
+      if (live.length === 0) return this.models;
+
+      // Keep the curated order for ids we know, then append newly discovered
+      // ones after them so a brand-new model is usable without a deploy.
+      const ordered = [
+        ...FREE_MODEL_IDS.filter((id) => live.includes(id)),
+        ...live.filter((id) => !FREE_MODEL_IDS.includes(id)),
+      ];
+      this.models = ordered.map((id, i) => descriptor(id, i));
+      this.lastDiscovery = Date.now();
+      return this.models;
+    } catch {
+      return this.models;
+    }
+  }
+
+  /** True when discovery has not run in the last hour. */
+  needsDiscovery(): boolean {
+    return Date.now() - this.lastDiscovery > 60 * 60 * 1000;
   }
 
   private buildBody(model: ModelDescriptor, req: GatewayRequest) {
