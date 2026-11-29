@@ -64,7 +64,10 @@ export class ModelGateway {
     this.audit = opts.audit ?? new AuditLog();
     this.quota = opts.quota ?? new QuotaLedger();
     this.maxAttempts = opts.maxAttempts ?? 4;
-    this.attemptTimeoutMs = opts.attemptTimeoutMs ?? 60_000;
+    // 30s per attempt: long enough for a real completion, short enough that a
+    // slow provider fails over to the next free one before the user gives up.
+    // A 60s first attempt was observed to stall the whole request.
+    this.attemptTimeoutMs = opts.attemptTimeoutMs ?? 30_000;
     this.preferredModel = opts.preferredModel;
   }
 
@@ -353,10 +356,13 @@ export class ModelGateway {
         // skipped without the caller having seen a partial answer.
         const buffer: string[] = [];
         let emitted = false;
-        const result = await adapter.stream(model, req, (d) => {
-          buffer.push(d);
-          emitted = true;
-        });
+        const result = await this.withTimeout(
+          adapter.stream(model, req, (d) => {
+            buffer.push(d);
+            emitted = true;
+          }),
+          this.attemptTimeoutMs,
+        );
         this.tested.add(model.provider);
         this.authFailed.delete(model.provider);
         this.unreachable.delete(model.provider);
