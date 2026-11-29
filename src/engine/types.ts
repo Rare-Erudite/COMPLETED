@@ -8,6 +8,7 @@ export type ExecutionEnvironment = 'free-cloud' | 'local-runtime' | 'diagnostic-
 export type ModelProviderType =
   | 'gemini'
   | 'ollama'
+  | 'llama-cpp'
   | 'local-transformers'
   | 'openai-compatible'
   | 'diagnostic-mock';

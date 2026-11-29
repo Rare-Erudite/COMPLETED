@@ -1,6 +1,7 @@
 import { IModelProvider, ModelInfo, GenerationOptions, GenerationResult } from '../types.js';
 import { OfflineCognitiveEngine } from './OfflineCognitiveEngine.js';
 import { OllamaProvider } from './OllamaProvider.js';
+import { LlamaCppProvider } from './LlamaCppProvider.js';
 import { GeminiCoprocessorProvider } from './GeminiCoprocessorProvider.js';
 import { RareIntelligenceProvider } from './RareIntelligenceProvider.js';
 import { LocalTransformersServerProvider } from './LocalTransformersServerProvider.js';
@@ -11,6 +12,7 @@ export class ProviderRegistry {
   private offlineEngine: OfflineCognitiveEngine;
   private localTransformersProvider: LocalTransformersServerProvider;
   private ollamaProvider: OllamaProvider;
+  private llamacppProvider: LlamaCppProvider;
   private geminiProvider: GeminiCoprocessorProvider;
   private rareIntelligenceProvider: RareIntelligenceProvider;
   private preferredProviderId: string = 'local-transformers';
@@ -21,6 +23,7 @@ export class ProviderRegistry {
     this.offlineEngine = new OfflineCognitiveEngine(memoryStore, toolExecutor);
     this.localTransformersProvider = new LocalTransformersServerProvider();
     this.ollamaProvider = new OllamaProvider();
+    this.llamacppProvider = new LlamaCppProvider();
     this.geminiProvider = new GeminiCoprocessorProvider();
     // Optional bridge to the companion RARE-INTELLIGENCE engine. Inert unless
     // RARE_INTELLIGENCE_URL is configured AND the engine is reachable.
@@ -50,6 +53,7 @@ export class ProviderRegistry {
       this.localTransformersProvider.getInfo(),
       this.offlineEngine.getInfo(),
       this.ollamaProvider.getInfo(),
+      this.llamacppProvider.getInfo(),
       this.geminiProvider.getInfo(),
       this.rareIntelligenceProvider.getInfo(),
     ]);
@@ -70,6 +74,14 @@ export class ProviderRegistry {
       return {
         provider: this.ollamaProvider,
         info: await this.ollamaProvider.getInfo(),
+      };
+    }
+
+    // 1b. If user explicitly preferred llama.cpp (llama-server)
+    if (this.preferredProviderId === 'local-llamacpp' && (await this.llamacppProvider.isAvailable())) {
+      return {
+        provider: this.llamacppProvider,
+        info: await this.llamacppProvider.getInfo(),
       };
     }
 
@@ -113,6 +125,14 @@ export class ProviderRegistry {
       };
     }
 
+    // 5b. Check if a local llama.cpp llama-server is detected and available
+    if (await this.llamacppProvider.isAvailable()) {
+      return {
+        provider: this.llamacppProvider,
+        info: await this.llamacppProvider.getInfo(),
+      };
+    }
+
     // 6. RARE-INTELLIGENCE engine bridge — used when configured and reachable
     if (this.rareIntelligenceProvider.isConfigured() && (await this.rareIntelligenceProvider.isAvailable())) {
       return {
@@ -135,6 +155,7 @@ export class ProviderRegistry {
       this.geminiProvider,
       this.localTransformersProvider,
       this.ollamaProvider,
+      this.llamacppProvider,
     ];
     for (const candidate of candidates) {
       if (candidate === exclude) continue;
@@ -213,6 +234,7 @@ export class ProviderRegistry {
     const active = await this.getActiveProvider();
     const preferred = this.preferredProviderId === 'gemini-coprocessor' ? this.geminiProvider
       : this.preferredProviderId === 'local-ollama' ? this.ollamaProvider
+      : this.preferredProviderId === 'local-llamacpp' ? this.llamacppProvider
       : this.preferredProviderId === 'rare-intelligence' ? this.rareIntelligenceProvider
       : this.localTransformersProvider;
     const candidates = [
@@ -221,6 +243,7 @@ export class ProviderRegistry {
       this.geminiProvider,
       this.localTransformersProvider,
       this.ollamaProvider,
+      this.llamacppProvider,
       this.rareIntelligenceProvider,
     ].filter((provider, index, all) =>
       provider !== this.offlineEngine && all.indexOf(provider) === index,
@@ -267,5 +290,17 @@ export class ProviderRegistry {
 
   public getRareIntelligenceProvider(): RareIntelligenceProvider {
     return this.rareIntelligenceProvider;
+  }
+
+  public getLlamaCppProvider(): LlamaCppProvider {
+    return this.llamacppProvider;
+  }
+
+  public getOllamaProvider(): OllamaProvider {
+    return this.ollamaProvider;
+  }
+
+  public getLocalTransformersInfo(): Promise<ModelInfo> {
+    return this.localTransformersProvider.getInfo();
   }
 }

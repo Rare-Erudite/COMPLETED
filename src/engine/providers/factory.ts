@@ -7,6 +7,7 @@
 import { IModelProvider } from './base.js';
 import { GeminiModelProvider } from './gemini.js';
 import { OllamaModelProvider } from './ollama.js';
+import { LlamaCppModelProvider } from './llamacpp.js';
 import { DiagnosticMockProvider } from './diagnostic.js';
 import { LocalTransformersProvider } from './transformers-local.js';
 import { OpenAICompatibleProvider } from './openai-compatible.js';
@@ -27,6 +28,7 @@ export class ProviderManager {
     // Register available zero-cost providers with local neural model first
     this.registerProvider(new LocalTransformersProvider());
     this.registerProvider(new OllamaModelProvider('llama3.2:1b'));
+    this.registerProvider(new LlamaCppModelProvider());
     this.registerProvider(new GeminiModelProvider('gemini-3-flash-preview'));
     this.registerProvider(new OpenAICompatibleProvider());
     this.registerProvider(new DiagnosticMockProvider());
@@ -132,6 +134,26 @@ export class ProviderManager {
       rejectionReason: ollamaRejectionReason,
     });
 
+    // llama.cpp `llama-server` (local GGUF, OpenAI-compatible endpoint)
+    const llamacpp = this.getProvider('llama-cpp') as LlamaCppModelProvider;
+    let llamacppEligible = false;
+    let llamacppRejectionReason: string | undefined;
+    try {
+      const llamacppInfo = await llamacpp.checkAvailability();
+      if (llamacppInfo.isAvailable) {
+        llamacppEligible = true;
+      } else {
+        llamacppRejectionReason = llamacppInfo.statusMessage;
+      }
+    } catch (err: any) {
+      llamacppRejectionReason = `Probe failure: ${err.message}`;
+    }
+    evaluated.push({
+      id: 'llama-cpp',
+      eligible: llamacppEligible,
+      rejectionReason: llamacppRejectionReason,
+    });
+
     // OpenAI-compatible endpoint (user-supplied key or free local server)
     const openai = this.getProvider('openai-compatible') as OpenAICompatibleProvider;
     let openaiEligible = false;
@@ -171,6 +193,18 @@ export class ProviderManager {
           selectedProviderId: 'ollama',
           providerName: ollama.name,
           reason: 'Network is offline. Local Ollama runtime is verified ready for offline inference.',
+          isLocal: true,
+          isOnline: false,
+          isSimulated: false,
+          candidatesEvaluated: evaluated,
+        };
+      }
+
+      if (llamacppEligible) {
+        return {
+          selectedProviderId: 'llama-cpp',
+          providerName: llamacpp.name,
+          reason: 'Network is offline. Local llama.cpp llama-server is verified ready for offline inference.',
           isLocal: true,
           isOnline: false,
           isSimulated: false,
@@ -230,6 +264,17 @@ export class ProviderManager {
           selectedProviderId: 'ollama',
           providerName: ollama.name,
           reason: 'Local execution preferred by caller; local runtime verified ready.',
+          isLocal: true,
+          isOnline: false,
+          isSimulated: false,
+          candidatesEvaluated: evaluated,
+        };
+      }
+      if (llamacppEligible) {
+        return {
+          selectedProviderId: 'llama-cpp',
+          providerName: llamacpp.name,
+          reason: 'Local execution preferred by caller; llama.cpp llama-server verified ready.',
           isLocal: true,
           isOnline: false,
           isSimulated: false,

@@ -6348,7 +6348,7 @@ function DeveloperSpaceView({
   onBack: () => void;
   onLogout: () => void;
 }) {
-  const [devTab, setDevTab] = useState<'intelligence' | 'self_dev' | 'ota_updates' | 'agents' | 'config' | 'diagnostics' | 'checkpoints'>('intelligence');
+  const [devTab, setDevTab] = useState<'intelligence' | 'self_dev' | 'ota_updates' | 'agents' | 'config' | 'local_models' | 'diagnostics' | 'checkpoints'>('intelligence');
   const [devStatus, setDevStatus] = useState<any>(null);
   const [selfDevPrompt, setSelfDevPrompt] = useState('');
   const [activeSelfDevRun, setActiveSelfDevRun] = useState<MultiAgentTeamRun | null>(null);
@@ -6501,6 +6501,7 @@ function DeveloperSpaceView({
           { id: 'ota_updates', label: 'OTA Updates & Channels', icon: RefreshCw },
           { id: 'agents', label: 'Live Agent Coordination', icon: Users },
           { id: 'config', label: 'System Configuration', icon: Sliders },
+          { id: 'local_models', label: 'Local Open-Weight Models', icon: Cpu },
           { id: 'diagnostics', label: 'Test Suite & Diagnostics', icon: Activity },
           { id: 'checkpoints', label: 'Recovery & Checkpoints', icon: RotateCcw },
         ].map((tab) => {
@@ -7056,6 +7057,11 @@ function DeveloperSpaceView({
         </div>
       )}
 
+      {/* 4b. Local Open-Weight Models (free, no paid provider) */}
+      {devTab === 'local_models' && (
+        <LocalModelsPanel t={t} />
+      )}
+
       {/* 5. Checkpoints & Rollback */}
       {devTab === 'checkpoints' && (
         <div className={`${t.card} border ${t.cardBorder} rounded-xl p-5 space-y-3`}>
@@ -7081,6 +7087,163 @@ function DeveloperSpaceView({
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * Local Open-Weight Models panel.
+ *
+ * Shows, truthfully, which free local inference runtimes RARE can actually
+ * reach right now, and lets the owner switch the active one. Nothing is shown
+ * as "ready" unless the server-side probe succeeded — a runtime that is not
+ * running is reported as unavailable with the exact command to start it.
+ */
+function LocalModelsPanel({ t }: { t: ThemeConfig }) {
+  const [status, setStatus] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [switching, setSwitching] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await safeFetch<any>('/api/v1/providers/local-status');
+      if (!data) throw new Error('No response from local model status endpoint.');
+      setStatus(data);
+    } catch (err: any) {
+      setError(err.message || 'Could not read local model status.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const switchTo = async (providerId: string) => {
+    setSwitching(providerId);
+    try {
+      const data = await safePost<any>('/api/v1/providers/active', { providerId });
+      if (!data || data.success === false) {
+        throw new Error(data?.error?.message || 'Could not switch provider.');
+      }
+      await load();
+    } catch (err: any) {
+      setError(err.message || 'Could not switch provider.');
+    } finally {
+      setSwitching(null);
+    }
+  };
+
+  const runtimes: any[] = status?.runtimes || [];
+
+  return (
+    <div className="space-y-5">
+      <div className={`${t.card} border ${t.cardBorder} rounded-xl p-5 space-y-3`}>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center space-x-2">
+            <Cpu className="w-5 h-5 text-emerald-400" />
+            <h3 className="text-sm font-bold">Local Open-Weight Models</h3>
+          </div>
+          <button
+            type="button"
+            onClick={load}
+            className={`px-3 py-1.5 rounded-lg ${t.cardSub} border ${t.cardBorder} text-[11px] font-semibold flex items-center space-x-1.5`}
+          >
+            <RefreshCw className="w-3 h-3" />
+            <span>Re-probe</span>
+          </button>
+        </div>
+        <p className={`text-xs ${t.textMuted}`}>
+          RARE can answer with a free, open-weight model with no paid provider. Three local paths are
+          supported and probed live: an in-process Qwen 2.5 0.5B (ONNX, no daemon), an Ollama daemon,
+          and a llama.cpp <span className="font-mono">llama-server</span>. A runtime is only marked
+          ready when the probe actually reached it.
+        </p>
+        {status?.activeProvider && (
+          <div className="text-[11px] font-mono text-emerald-300">
+            Active provider: {status.activeProvider}
+          </div>
+        )}
+      </div>
+
+      {error && (
+        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">
+          {error}
+        </div>
+      )}
+
+      {loading && !status && (
+        <div className={`${t.card} border ${t.cardBorder} rounded-xl p-5 text-xs ${t.textMuted}`}>
+          Probing local runtimes…
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 gap-3">
+        {runtimes.map((rt) => {
+          const ready = !!rt.available;
+          const isActive = status?.activeProvider === rt.id;
+          return (
+            <div
+              key={rt.id}
+              className={`${t.card} border ${ready ? 'border-emerald-500/30' : t.cardBorder} rounded-xl p-4 space-y-2`}
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-center space-x-2">
+                  <span className={`w-2 h-2 rounded-full ${ready ? 'bg-emerald-400' : 'bg-slate-500'}`} />
+                  <span className="text-xs font-bold">{rt.label}</span>
+                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/5 text-slate-400">
+                    {rt.kind}
+                  </span>
+                </div>
+                <div className="flex items-center space-x-2">
+                  <span
+                    className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded border ${
+                      ready
+                        ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                        : 'bg-slate-500/10 text-slate-400 border-slate-500/20'
+                    }`}
+                  >
+                    {ready ? 'READY' : 'NOT RUNNING'}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={!ready || isActive || switching === rt.id}
+                    onClick={() => switchTo(rt.id)}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-semibold border transition ${
+                      isActive
+                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+                        : 'bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 border-sky-500/30 disabled:opacity-40'
+                    }`}
+                  >
+                    {isActive ? 'ACTIVE' : switching === rt.id ? 'Switching…' : 'Use this'}
+                  </button>
+                </div>
+              </div>
+              <div className={`text-[11px] ${t.textDim}`}>{rt.detail}</div>
+              {rt.weightsLocation && (
+                <div className="text-[10px] font-mono text-slate-500 break-all">{rt.weightsLocation}</div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      <div className={`${t.card} border ${t.cardBorder} rounded-xl p-4 space-y-2`}>
+        <h4 className="text-xs font-bold">Starting a local runtime</h4>
+        <div className="text-[11px] font-mono text-slate-300 space-y-1">
+          <div>Ollama: <span className="text-emerald-300">ollama serve</span> then <span className="text-emerald-300">ollama pull qwen2.5:0.5b</span></div>
+          <div>llama.cpp: <span className="text-emerald-300">llama-server -m qwen2.5-0.5b-instruct-q4_k_m.gguf --port 8081</span></div>
+        </div>
+        <p className={`text-[11px] ${t.textDim}`}>
+          On a 2 GB Android phone the in-process ONNX path is the realistic option; the daemon paths
+          are for a desktop or a Termux host on the same network. If a model cannot load, RARE reports
+          it unavailable and falls back to the next provider instead of crashing.
+        </p>
+      </div>
     </div>
   );
 }

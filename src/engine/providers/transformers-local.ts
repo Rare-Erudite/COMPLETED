@@ -33,27 +33,33 @@ export interface LocalModelManifest {
 
 export class LocalTransformersProvider implements IModelProvider {
   public readonly id: ModelProviderType = 'local-transformers';
-  public readonly name = 'In-Process Local Neural Model (Qwen2.5-0.5B)';
+  public readonly name = 'In-Process Local Neural Model (SmolLM2-135M / Qwen2.5-0.5B)';
   /**
-   * The open-weight model this provider runs in-process. Defaults to Qwen2.5
-   * 0.5B (Apache-2.0), but RARE_LOCAL_MODEL lets a constrained host pick a
-   * smaller Apache-2.0 model (e.g. onnx-community/SmolLM2-135M-Instruct-ONNX)
-   * without changing code. No weights are ever trained here — this only selects
-   * which existing open-weight model to load.
+   * The open-weight model this provider runs in-process.
+   *
+   * Default: SmolLM2-135M-Instruct (Apache-2.0). Measured on a 2 GB host, the
+   * 0.5B q4 weights push peak RSS past the memory ceiling and the process is
+   * OOM-killed (exit 137) — an uncatchable failure. The 135M model loads and
+   * runs inside 2 GB, so it is the default for constrained devices (the owner's
+   * Infinix Smart 8 has 2 GB). RARE_LOCAL_MODEL lets a larger host opt into
+   * Qwen2.5-0.5B-Instruct (better quality, needs >2 GB free). No weights are
+   * ever trained here — this only selects which existing open-weight model to
+   * load.
    */
   public readonly modelIdentifier =
-    process.env.RARE_LOCAL_MODEL?.trim() || 'onnx-community/Qwen2.5-0.5B-Instruct';
+    process.env.RARE_LOCAL_MODEL?.trim() || 'onnx-community/SmolLM2-135M-Instruct-ONNX';
 
   private pipelineInstance: any = null;
   private isLoading = false;
   private isLoaded = false;
   private lastError: string | null = null;
   private loadProgressPercent = 0;
+  private loadedModelId: string | null = null;
 
   public readonly manifest: LocalModelManifest = {
     name: process.env.RARE_LOCAL_MODEL?.trim()
       ? `Local open-weight model (${process.env.RARE_LOCAL_MODEL.trim()})`
-      : 'Qwen 2.5 0.5B Instruct (ONNX Q4)',
+      : 'SmolLM2 135M Instruct (ONNX Q4)',
     repoId: this.modelIdentifier,
     version: '2.5.0',
     license: 'Apache-2.0 (100% Free & Open-Source)',
@@ -141,58 +147,81 @@ export class LocalTransformersProvider implements IModelProvider {
     this.loadProgressPercent = 5;
     if (onProgress) onProgress(5, 'Initializing local ONNX runtime environment...');
 
-    try {
-      logger.info('LocalTransformersProvider', `Loading ${this.modelIdentifier} on CPU...`);
-      const { pipeline, env } = await import('@huggingface/transformers');
+    const { pipeline, env } = await import('@huggingface/transformers');
+    env.cacheDir = this.getCacheDir();
 
-      // Configure cache directory
-      env.cacheDir = this.getCacheDir();
+    // Try the preferred model first, then progressively smaller Apache-2.0
+    // fallbacks. A 2 GB host cannot hold the 0.5B q4 weights in memory, so the
+    // fallback chain is what keeps a constrained device working instead of
+    // failing outright. A failed candidate never crashes the process — it is
+    // recorded and the next one is tried.
+    const candidates = this.candidateModels();
+    const failures: string[] = [];
 
-      if (onProgress) onProgress(25, 'Downloading / verifying quantized ONNX weights...');
-      this.loadProgressPercent = 25;
+    for (const candidate of candidates) {
+      try {
+        logger.info('LocalTransformersProvider', `Loading ${candidate} on CPU...`);
+        if (onProgress) onProgress(25, `Downloading / verifying quantized ONNX weights (${candidate})...`);
+        this.loadProgressPercent = 25;
 
-      const generator = await pipeline('text-generation', this.modelIdentifier, {
-        dtype: 'q4',
-        device: 'cpu',
-        progress_callback: (p: any) => {
-          if (p && typeof p.progress === 'number') {
-            const pct = Math.min(90, Math.max(10, Math.round(p.progress * 100)));
-            this.loadProgressPercent = pct;
-            if (onProgress) onProgress(pct, `Loading model tensor [${p.file || 'weights'}]: ${pct}%`);
-          }
-        },
-      });
+        const generator = await pipeline('text-generation', candidate, {
+          dtype: 'q4',
+          device: 'cpu',
+          progress_callback: (p: any) => {
+            if (p && typeof p.progress === 'number') {
+              const pct = Math.min(90, Math.max(10, Math.round(p.progress * 100)));
+              this.loadProgressPercent = pct;
+              if (onProgress) onProgress(pct, `Loading model tensor [${p.file || 'weights'}]: ${pct}%`);
+            }
+          },
+        });
 
-      // Verify that genuine inference succeeds before advertising verified readiness
-      if (onProgress) onProgress(95, 'Running verification test inference...');
-      this.loadProgressPercent = 95;
-      const testInference = await generator('Hello', {
-        max_new_tokens: 3,
-        temperature: 0.1,
-      });
+        // Verify that genuine inference succeeds before advertising verified readiness
+        if (onProgress) onProgress(95, 'Running verification test inference...');
+        this.loadProgressPercent = 95;
+        const testInference = await generator('Hello', {
+          max_new_tokens: 3,
+          temperature: 0.1,
+        });
 
-      if (!testInference || (Array.isArray(testInference) && testInference.length === 0)) {
-        throw new Error('Local model verification inference returned no output.');
+        if (!testInference || (Array.isArray(testInference) && testInference.length === 0)) {
+          throw new Error('Local model verification inference returned no output.');
+        }
+
+        this.pipelineInstance = generator;
+        this.loadedModelId = candidate;
+        this.isLoaded = true;
+        this.isLoading = false;
+        this.manifest.isLoaded = true;
+        this.manifest.repoId = candidate;
+        this.manifest.name = `Local open-weight model (${candidate})`;
+        this.loadProgressPercent = 100;
+        if (onProgress) onProgress(100, `Local model ${candidate} loaded and verified in memory.`);
+        logger.info('LocalTransformersProvider', `Model ${candidate} successfully loaded and verified.`);
+        return true;
+      } catch (err: any) {
+        failures.push(`${candidate}: ${err.message}`);
+        logger.error('LocalTransformersProvider', `Model ${candidate} failed to load: ${err.message}`);
+        this.pipelineInstance = null;
+        this.isLoaded = false;
+        this.manifest.isLoaded = false;
       }
-
-      this.pipelineInstance = generator;
-      this.isLoaded = true;
-      this.isLoading = false;
-      this.manifest.isLoaded = true;
-      this.loadProgressPercent = 100;
-      if (onProgress) onProgress(100, 'Local model loaded and verified in memory with real inference test.');
-      logger.info('LocalTransformersProvider', `Model ${this.manifest.name} successfully loaded and verified.`);
-      return true;
-    } catch (err: any) {
-      this.isLoading = false;
-      this.isLoaded = false;
-      this.pipelineInstance = null;
-      this.manifest.isLoaded = false;
-      this.lastError = err.message;
-      this.loadProgressPercent = 0;
-      logger.error('LocalTransformersProvider', `Model loading failed: ${err.message}`);
-      throw new Error(`Failed to load in-process model weights: ${err.message}`);
     }
+
+    this.isLoading = false;
+    this.loadProgressPercent = 0;
+    this.lastError = failures.join(' | ');
+    throw new Error(`Failed to load any in-process model weights. Attempts: ${this.lastError}`);
+  }
+
+  /**
+   * Ordered list of models to attempt: the preferred model, then smaller
+   * Apache-2.0 fallbacks for memory-constrained hosts.
+   */
+  private candidateModels(): string[] {
+    const preferred = this.modelIdentifier;
+    const fallbacks = ['onnx-community/SmolLM2-135M-Instruct-ONNX'];
+    return [preferred, ...fallbacks.filter((m) => m !== preferred)];
   }
 
   public async checkAvailability(): Promise<ModelProviderInfo> {
@@ -254,17 +283,20 @@ export class LocalTransformersProvider implements IModelProvider {
     const startTime = Date.now();
     let promptString = '';
 
+    // Always build a proper chat-template prompt. A bare string prompt makes the
+    // small instruct models continue the text instead of answering, so even a
+    // plain string is wrapped as a single user turn.
+    const systemInstruction =
+      config?.systemInstruction || 'You are RARE-INTELLIGENCE, a helpful local AI assistant.';
+    promptString = `<|im_start|>system\n${systemInstruction}<|im_end|>\n`;
     if (typeof prompt === 'string') {
-      promptString = prompt;
+      promptString += `<|im_start|>user\n${prompt}<|im_end|>\n`;
     } else {
-      // Standard chat template format
-      const systemInstruction = config?.systemInstruction || 'You are RARE-INTELLIGENCE, a helpful local AI assistant.';
-      promptString = `<|im_start|>system\n${systemInstruction}<|im_end|>\n`;
       for (const msg of prompt) {
         promptString += `<|im_start|>${msg.role === 'model' ? 'assistant' : msg.role}\n${msg.content}<|im_end|>\n`;
       }
-      promptString += `<|im_start|>assistant\n`;
     }
+    promptString += `<|im_start|>assistant\n`;
 
     try {
       const maxNewTokens = Math.min(config?.maxOutputTokens || 256, 1024);
@@ -275,6 +307,7 @@ export class LocalTransformersProvider implements IModelProvider {
         temperature,
         top_p: config?.topP || 0.9,
         do_sample: temperature > 0.1,
+        return_full_text: false,
       });
 
       const fullGenerated = Array.isArray(output) && output[0]?.generated_text

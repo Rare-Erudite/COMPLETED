@@ -2,6 +2,7 @@ export type ProviderType =
   | 'offline_cognitive'
   | 'local_transformers'
   | 'local_ollama'
+  | 'local_llamacpp'
   | 'openai_compatible'
   | 'gemini_coprocessor'
   | 'rare_intelligence';

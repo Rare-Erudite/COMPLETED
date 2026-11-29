@@ -609,6 +609,7 @@ const PUBLIC_API_PATHS = new Set([
   '/api/updates/check', '/api/updates/list',
   '/api/intelligence/status', '/api/integration/rare-intelligence',
   '/api/v1/engine/health', '/api/v1/engine/status', '/api/v1/providers/available',
+  '/api/v1/providers/local-status',
   // Keep the existing explicit 403 response for this privileged status endpoint.
   '/api/developer/status',
   '/api/user/guest-session', '/api/user/signup', '/api/user/login',
@@ -2792,6 +2793,7 @@ app.post('/api/v1/providers/active', async (req, res) => {
   providerId as
     | 'local-transformers'
     | 'ollama'
+    | 'llama-cpp'
     | 'gemini'
     | 'openai-compatible'
     | 'diagnostic-mock'
@@ -2802,6 +2804,7 @@ app.post('/api/v1/providers/active', async (req, res) => {
     const engineToChatProvider: Record<string, string> = {
       'local-transformers': 'local-transformers',
       ollama: 'local-ollama',
+      'llama-cpp': 'local-llamacpp',
       gemini: 'gemini-coprocessor',
     };
 
@@ -2845,6 +2848,60 @@ app.post('/api/v1/providers/load-local', async (_req, res) => {
       loaded: success,
       manifest: localProvider.manifest,
       activeProvider: 'local-transformers',
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: { message: err.message } });
+  }
+});
+
+// Local open-weight model status: what RARE can actually run for free right now.
+//
+// Reports, truthfully and per runtime, whether each local path is reachable:
+//   • local-transformers — in-process Qwen2.5-0.5B via ONNX (no daemon needed)
+//   • local-ollama       — an Ollama daemon on the host
+//   • local-llamacpp     — a llama.cpp `llama-server` on the host
+// Nothing here is reported as ready unless a real probe succeeded.
+app.get('/api/v1/providers/local-status', async (_req, res) => {
+  try {
+    const [transformersInfo, ollamaInfo, llamacppInfo] = await Promise.all([
+      providerRegistry.getLocalTransformersInfo(),
+      providerRegistry.getOllamaProvider().getInfo(),
+      providerRegistry.getLlamaCppProvider().getInfo(),
+    ]);
+    const active = await providerRegistry.getActiveProvider();
+    res.json({
+      success: true,
+      activeProvider: active.info.id,
+      lastUsed: providerRegistry.getLastUsed(),
+      runtimes: [
+        {
+          id: 'local-transformers',
+          label: 'Qwen 2.5 0.5B Instruct (in-process ONNX)',
+          kind: 'in-process',
+          requiresDaemon: false,
+          available: transformersInfo.is_available,
+          detail: transformersInfo.notes,
+          weightsLocation: transformersInfo.weights_location,
+        },
+        {
+          id: 'local-ollama',
+          label: 'Ollama daemon',
+          kind: 'daemon',
+          requiresDaemon: true,
+          available: ollamaInfo.is_available,
+          detail: ollamaInfo.notes,
+          weightsLocation: ollamaInfo.weights_location,
+        },
+        {
+          id: 'local-llamacpp',
+          label: 'llama.cpp llama-server',
+          kind: 'daemon',
+          requiresDaemon: true,
+          available: llamacppInfo.is_available,
+          detail: llamacppInfo.notes,
+          weightsLocation: llamacppInfo.weights_location,
+        },
+      ],
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: { message: err.message } });
