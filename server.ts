@@ -2884,7 +2884,7 @@ app.get('/api/v1/providers/local-status', async (_req, res) => {
       runtimes: [
         {
           id: 'local-transformers',
-          label: 'Qwen 2.5 0.5B Instruct (in-process ONNX)',
+          label: 'In-process ONNX (SmolLM2-135M default; Qwen2.5-0.5B opt-in)',
           kind: 'in-process',
           requiresDaemon: false,
           available: transformersInfo.is_available,
