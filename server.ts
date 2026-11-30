@@ -8326,6 +8326,18 @@ async function startServer() {
   // not start a second listener inside the serverless runtime.
   if (process.env.VERCEL === '1') return;
 
+  // Keep-alive must outlive the client's idle window.
+  //
+  // Node's default keepAliveTimeout is 5s, while undici (the fetch client used
+  // by the test suite and by any Node caller) keeps a socket in its pool for
+  // longer than that. The server then closes a socket the client is about to
+  // reuse, and the request fails with `UND_ERR_SOCKET: other side closed` —
+  // which surfaced as a spurious "fetch failed" mid-suite and looked like a
+  // product defect. Raising the server's idle window above the client's pool
+  // lifetime removes the race; headersTimeout is kept above it as Node requires.
+  httpServer.keepAliveTimeout = 65_000;
+  httpServer.headersTimeout = 66_000;
+
   await new Promise<void>((resolve, reject) => {
     const onError = (error: Error) => {
       httpServer.off('listening', onListening);

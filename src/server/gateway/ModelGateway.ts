@@ -57,6 +57,10 @@ export class ModelGateway {
   private latency = new Map<ProviderId, number>();
   /** Last successful inference timestamp per provider. */
   private lastSuccess = new Map<ProviderId, string>();
+  /** Model ids that recently timed out, with the time they should be retried. */
+  private modelCooldown = new Map<string, number>();
+  /** How long a timed-out model is demoted before it is tried again. */
+  private static readonly COOLDOWN_MS = 10 * 60 * 1000;
   /** Operator-selected preferred model id. */
   private preferredModel?: string;
 
@@ -187,10 +191,17 @@ export class ModelGateway {
     }
 
     // Only models whose provider is configured and inside quota are attempted.
-    const chain = plan.chain.filter((m) => {
+    // A model that recently timed out is moved to the back of the chain rather
+    // than dropped, so it is still tried if nothing else can answer.
+    const now = Date.now();
+    const eligible = plan.chain.filter((m) => {
       const adapter = this.adapters.get(m.provider);
       return !!adapter && adapter.isConfigured() && this.quota.canSpend(m.provider);
     });
+    const chain = [
+      ...eligible.filter((m) => (this.modelCooldown.get(m.id) ?? 0) <= now),
+      ...eligible.filter((m) => (this.modelCooldown.get(m.id) ?? 0) > now),
+    ];
 
     let lastError = '';
 
@@ -264,6 +275,12 @@ export class ModelGateway {
           this.quota.exhaust(model.provider);
         } else if (/timed out|unreachable|fetch failed|ENOTFOUND|ECONNREFUSED/i.test(message)) {
           this.unreachable.add(model.provider);
+          // A model that timed out is demoted for a while so the next request
+          // does not pay the same timeout again. Observed live: gemini-3.8-flash
+          // timed out at 30s on every request while 3.6-flash answered in 1.1s.
+          if (/timed out/i.test(message)) {
+            this.modelCooldown.set(model.id, Date.now() + ModelGateway.COOLDOWN_MS);
+          }
         } else if (/\b404\b|no longer available|not found/i.test(message)) {
           // A retired model id. Ask the adapter to refresh its catalogue so the
           // next request uses a live model instead of failing the same way.
@@ -325,8 +342,14 @@ export class ModelGateway {
       const a = this.adapters.get(m.provider);
       return !!a && a.isConfigured() && this.quota.canSpend(m.provider) && isFreeEligible(m);
     });
+    // Demote recently timed-out models, same as the non-streaming path.
+    const now = Date.now();
+    const ordered = [
+      ...chain.filter((m) => (this.modelCooldown.get(m.id) ?? 0) <= now),
+      ...chain.filter((m) => (this.modelCooldown.get(m.id) ?? 0) > now),
+    ];
 
-    if (chain.length === 0) {
+    if (ordered.length === 0) {
       throw Object.assign(new Error('No free model provider is configured.'), {
         statusCode: 503,
         code: 'GATEWAY_UNAVAILABLE',
@@ -334,7 +357,7 @@ export class ModelGateway {
     }
 
     let lastError = '';
-    for (const model of chain.slice(0, this.maxAttempts)) {
+    for (const model of ordered.slice(0, this.maxAttempts)) {
       const adapter = this.adapters.get(model.provider)!;
       const attemptStart = Date.now();
       this.quota.record(model.provider);
@@ -383,6 +406,9 @@ export class ModelGateway {
         else if (err instanceof ProviderQuotaError) this.quota.exhaust(model.provider);
         else if (/timed out|unreachable|fetch failed|ENOTFOUND|ECONNREFUSED/i.test(message)) {
           this.unreachable.add(model.provider);
+          if (/timed out/i.test(message)) {
+            this.modelCooldown.set(model.id, Date.now() + ModelGateway.COOLDOWN_MS);
+          }
         }
         // try the next free provider
       }

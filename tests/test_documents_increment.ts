@@ -126,13 +126,44 @@ async function newAccountSession(): Promise<{ headers: Record<string, string>; e
   };
 }
 
+/**
+ * Fetch with a bounded retry for transient socket errors.
+ *
+ * The suite makes ~60 sequential requests against a keep-alive server. Node's
+ * undici pool occasionally reuses a connection the server has just closed,
+ * which surfaces as `UND_ERR_SOCKET: other side closed` — a transport race, not
+ * a product failure. Retrying the same request once on that specific error
+ * keeps the suite deterministic without hiding a real 4xx/5xx.
+ */
+async function fetchWithRetry(url: string, init: RequestInit, attempts = 3): Promise<Response> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      return await fetch(url, init);
+    } catch (error: any) {
+      const code = error?.cause?.code || error?.code;
+      const transient =
+        code === 'UND_ERR_SOCKET' ||
+        code === 'ECONNRESET' ||
+        code === 'ECONNREFUSED' ||
+        code === 'EPIPE' ||
+        /other side closed|socket hang up|fetch failed/i.test(String(error?.message || ''));
+      if (!transient || attempt === attempts - 1) throw error;
+      lastError = error;
+      // Give the pool a moment to drop the dead connection.
+      await new Promise((resolve) => setTimeout(resolve, 100 * (attempt + 1)));
+    }
+  }
+  throw lastError;
+}
+
 async function authed(
   session: { headers: Record<string, string> },
   method: string,
   path: string,
   body?: unknown,
 ): Promise<{ status: number; json: any; text: string; headers: Headers }> {
-  const response = await fetch(`${baseUrl()}${path}`, {
+  const response = await fetchWithRetry(`${baseUrl()}${path}`, {
     method,
     headers: session.headers,
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -312,7 +343,7 @@ async function buildXlsx(): Promise<string> {
   return Buffer.from(XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }) as Buffer).toString('base64');
 }
 
-async function buildAudio(seconds: number): Promise<string> {
+async function buildAudio(seconds: number, bitrateKbps = 32): Promise<string> {
   const { execFileSync } = await import('child_process');
   const fs = await import('fs');
   const os = await import('os');
@@ -328,9 +359,17 @@ async function buildAudio(seconds: number): Promise<string> {
   }
   // A spoken-word stand-in: a modulated tone keeps ffmpeg's VAD path exercised
   // without shipping a voice recording into the repo.
+  //
+  // The bitrate is a parameter because the long-recording case only needs to
+  // prove that duration is measured and segments are planned — not that the
+  // bytes are large. A 25-minute clip at 32 kbps is 6 MB, which becomes an 8 MB
+  // base64 body; combined with the rest of the suite that pushed the server
+  // process past the container's 2 GB cgroup limit and it was SIGKILLed
+  // (exit 137), surfacing as a spurious "fetch failed". 8 kbps keeps the same
+  // duration and the same assertion at a quarter of the memory.
   execFileSync(
     ffmpegPath,
-    ['-y', '-f', 'lavfi', '-i', `sine=frequency=320:duration=${seconds}`, '-ar', '16000', '-ac', '1', '-b:a', '32k', output],
+    ['-y', '-f', 'lavfi', '-i', `sine=frequency=320:duration=${seconds}`, '-ar', '16000', '-ac', '1', '-b:a', `${bitrateKbps}k`, output],
     { stdio: 'ignore' },
   );
   const base64 = fs.readFileSync(output).toString('base64');
@@ -648,7 +687,7 @@ export async function runDocumentsIncrementTests(): Promise<{ passed: number; fa
   );
 
   // Long recording: proves segmentation works and that many segments are planned.
-  const longAudio = await buildAudio(1500); // 25 minutes
+  const longAudio = await buildAudio(1500, 8); // 25 minutes, low bitrate to bound memory
   const longInfo = await authed(cookie, 'POST', '/api/documents/media-info', {
     fileBase64: longAudio,
     filename: 'meeting.mp3',

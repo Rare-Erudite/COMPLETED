@@ -158,6 +158,14 @@ async function main() {
   const serverLog: string[] = [];
   child.stdout?.on('data', (chunk) => serverLog.push(String(chunk)));
   child.stderr?.on('data', (chunk) => serverLog.push(String(chunk)));
+  // Record how the server died. Without this, a mid-suite crash surfaced only as
+  // "fetch failed / ECONNREFUSED" with no cause, which is indistinguishable from
+  // a flaky socket and hides a real defect.
+  let serverExit: { code: number | null; signal: string | null } | null = null;
+  child.once('exit', (code, signal) => {
+    serverExit = { code, signal };
+    serverLog.push(`\n[runner] SERVER EXITED code=${code} signal=${signal}\n`);
+  });
 
   let exitCode = 0;
   try {
