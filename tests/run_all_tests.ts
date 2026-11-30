@@ -134,6 +134,12 @@ async function main() {
   const child = spawn(process.execPath, [tsxCli, 'server.ts'], {
     env: {
       ...process.env,
+      // Cap the server's V8 heap. The container gives this sandbox ~200 MB of
+      // free RAM, and an uncapped heap meant V8 let the RSS grow until the
+      // cgroup killed the process (exit 137) part-way through the suite, which
+      // surfaced as a bare "fetch failed". A cap makes V8 collect instead of
+      // being killed. It is a test-harness accommodation, not a product limit.
+      NODE_OPTIONS: [process.env.NODE_OPTIONS, '--max-old-space-size=384'].filter(Boolean).join(' '),
       PORT: String(port),
       NODE_ENV: process.env.NODE_ENV || 'test',
       // Tests must run from a clean checkout with no database configured.

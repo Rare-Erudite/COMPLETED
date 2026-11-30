@@ -69,11 +69,14 @@ export class ModelGateway {
   constructor(opts: GatewayOptions = {}) {
     this.audit = opts.audit ?? new AuditLog();
     this.quota = opts.quota ?? new QuotaLedger();
-    this.maxAttempts = opts.maxAttempts ?? 4;
-    // 30s per attempt: long enough for a real completion, short enough that a
-    // slow provider fails over to the next free one before the user gives up.
-    // A 60s first attempt was observed to stall the whole request.
-    this.attemptTimeoutMs = opts.attemptTimeoutMs ?? 30_000;
+    this.maxAttempts = opts.maxAttempts ?? 3;
+    // 10s per attempt. Measured live on the deployed account: a healthy Gemini
+    // Flash reply arrives in 0.4–1.1s, while a model id that is advertised but
+    // not actually serving hangs until the timeout. At 30s one dead id consumed
+    // the entire request and the user waited 30s for an answer another provider
+    // could have given in under a second. At 10s the worst case over three
+    // attempts is 30s and the typical case is about one second.
+    this.attemptTimeoutMs = opts.attemptTimeoutMs ?? 10_000;
     this.preferredModel = opts.preferredModel;
   }
 
