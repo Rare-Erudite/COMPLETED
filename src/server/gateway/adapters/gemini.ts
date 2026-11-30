@@ -31,12 +31,16 @@ const BASE = 'https://generativelanguage.googleapis.com/v1beta';
  * failing the request.
  */
 const FREE_MODEL_IDS = [
-  'gemini-3.8-flash',
+  // Measured live on this account: 3.6-flash answers in ~0.7s; the newer
+  // 3.8-flash id is advertised by /models but does not respond, so it is listed
+  // AFTER the working model. Order matters here because a serverless deployment
+  // is a fresh process per request, so an in-memory cooldown cannot carry the
+  // lesson from one request to the next — the curated order has to.
   'gemini-3.6-flash',
+  'gemini-3.8-flash',
   'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
   'gemini-3-flash-preview',
-  'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
 ];
 

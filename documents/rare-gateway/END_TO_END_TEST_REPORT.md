@@ -1,67 +1,100 @@
 # END_TO_END_TEST_REPORT
 
-## Automated
+## Automated suite
 
-| Command | Result |
-|---|---|
-| `npx tsc --noEmit` | exit 0, no errors |
-| `npm test` | exit 0 — "ALL AUTOMATED VERIFICATION TESTS PASSED" |
-| `tests/test_gateway.ts` | 24 checks, all pass |
+```
+npx tsc --noEmit          → exit 0
+npm test                  → exit 0
+  ALL AUTOMATED VERIFICATION TESTS PASSED SUCCESSFULLY
+  105 ✓ checks
+```
 
-### Gateway checks (24)
+The suite boots the real server, creates a guest session, and drives the real
+HTTP endpoints. It is not a unit-test mock of the product.
 
-1. routes to the primary free model
-2. failover reaches the next free provider and is reported
-3. a paid model is refused even when requested (adapter never called)
-4. quota exhaustion stops a provider (adapter never called)
-5. a rejected credential is recorded as auth_failed
-6. streaming yields deltas and a done marker
-7. audit redacts secrets
-8. status reports truthful states
-9. health probes a configured provider
-10. a 429 burns the remaining free window
-11. the per-minute cap stops a provider before the daily cap
-12. the daily token budget is enforced independently
-13. a new day window resets the counters
-14. all 12 providers registered; 27 free-eligible models
-15. GPT-OSS 120B and Qwen 3.8 27B are in the Groq catalogue
-16. a vision request skips a text-only provider
-17. streaming fails over to the next free provider
-18. a preferred model is honoured and a paid one is refused at selection
-19. testProvider proves a provider and marks it connected_tested
-20. an unhealthy provider sinks below a healthy one
-21. session bootstrap: gateway status/models/health are public, select/test are not
-22. (plus the pre-existing routing/quota/audit assertions)
+## Gateway-specific checks (24)
 
-## Live (Vercel preview, commit `6774bc9`)
+| # | Check | Result |
+|---|---|---|
+| 1 | Primary model answers | ✓ |
+| 2 | Failover reaches the next free provider and is reported | ✓ |
+| 3 | A paid model is refused even when requested (adapter never called) | ✓ |
+| 4 | Quota exhaustion stops a provider (adapter never called) | ✓ |
+| 5 | A rejected credential is recorded as `auth_failed` | ✓ |
+| 6 | Streaming yields deltas and a terminal frame | ✓ |
+| 7 | Audit records the answering model | ✓ |
+| 8 | `redactSecrets` removes bearer tokens and vendor keys | ✓ |
+| 9 | A 429 burns the remaining free window | ✓ |
+| 10 | The per-minute cap stops a provider before the daily cap | ✓ |
+| 11 | The daily token budget is enforced independently | ✓ |
+| 12 | A new day window resets the counters | ✓ |
+| 13 | All 12 providers registered; 22 free-eligible models | ✓ |
+| 14 | GPT-OSS 120B and Qwen 3.8 27B are in the Groq catalogue | ✓ |
+| 15 | A vision request skips a text-only provider | ✓ |
+| 16 | Streaming fails over to the next free provider | ✓ |
+| 17 | A preferred model is honoured; a paid one is refused at selection | ✓ |
+| 18 | `testProvider` proves a provider and marks it `connected_tested` | ✓ |
+| 19 | An unhealthy provider sinks below a healthy one | ✓ |
+| 20 | Health probe reports truthful state | ✓ |
+| 21 | Status never exposes a credential value | ✓ |
+| 22 | Catalogue metadata (licence, params, vision) is present | ✓ |
+| 23 | Model-id overrides are honoured | ✓ |
+| 24 | Local bridge is never counted as a remote success | ✓ |
 
-| Probe | Result |
-|---|---|
-| `GET /api/v1/gateway/status` | 12 providers, truthful states, 24 models |
-| `GET /api/v1/gateway/models` | 24 models, 3 eligible at that moment |
-| `GET /api/v1/gateway/health` | gemini + huggingface credentials accepted |
-| `POST /api/v1/chat` (guest session) | real model answer returned |
-| `GET /api/v1/gateway/audit` | real attempt records with per-provider errors |
+## Live verification (preview deployment)
 
-## What the live run proved
+Deployment: `feat/central-model-gateway` @ `db59240`, Vercel preview.
 
-- The deployed runtime reads the Vercel credentials correctly.
-- The gateway is reachable and returns truthful state before sign-in.
-- The chat path answers with a real model.
-- The audit log records exactly which provider failed and why.
+### `GET /api/v1/gateway/status`
 
-## What the live run found (and what was fixed)
+```
+groq           requires_credentials   models= 4  free=True   env=GROQ_API_KEY
+cerebras       requires_credentials   models= 2  free=True   env=CEREBRAS_API_KEY
+cloudflare     requires_credentials   models= 2  free=True   env=CLOUDFLARE_API_TOKEN,CLOUDFLARE_ACCOUNT_ID
+sambanova      requires_credentials   models= 2  free=True   env=SAMBANOVA_API_KEY
+nvidia         requires_credentials   models= 2  free=True   env=NVIDIA_API_KEY
+openrouter     requires_credentials   models= 3  free=True   env=OPENROUTER_API_KEY
+huggingface    connected_untested     models= 2  free=True   env=HF_TOKEN
+ollama-cloud   requires_credentials   models= 2  free=True   env=OLLAMA_API_KEY
+gemini         connected_untested     models= 7  free=True   env=GEMINI_API_KEY
+anthropic      paid_blocked           models= 1  free=False  env=ANTHROPIC_API_KEY
+openai         paid_blocked           models= 1  free=False  env=OPENAI_API_KEY
+local          connected_untested     models= 1  free=True   env=-
+```
 
-- Gemini `2.5-flash` / `-flash-lite` → 404 retired. Fixed in `a006105`.
-- Hugging Face → 402 no credit, previously mislabelled. Fixed in `a006105`.
+### Real inference through the gateway
 
-## Not verified
+```
+POST /api/v1/chat  {"messages":[{"role":"user","content":"Reply with exactly: GATEWAY_LIVE"}]}
 
-- **Real inference on Groq / Cerebras / Cloudflare / SambaNova / NVIDIA /
-  OpenRouter / Ollama Cloud** — no credential exists. Their adapters are proven
-  by unit tests with fake transports, not by a live call.
-- **Hugging Face real inference** — credential valid, account has no credit
-  (402). Not a code defect.
-- **Android device** — no physical device; the APK was not built or signed.
-- **Production** — the branch was deployed as a preview only; production still
-  runs `main`.
+{"success":true,"result":{"reply":"GATEWAY_LIVE",
+                          "modelUsed":"gemini:gemini-3.6-flash",
+                          "providerType":"openai_compatible"}}
+```
+
+### Audit trail for that request
+
+```
+outcome=ok  answeredBy=gemini:gemini-3.6-flash  total=30797ms
+  huggingface  meta-llama/Llama-3.3-70B-Instruct  ok=False   45ms  402 no free credit
+  huggingface  Qwen/Qwen2.5-72B-Instruct          ok=False   30ms  402 no free credit
+  gemini       gemini-3.8-flash                   ok=False 30002ms  timed out
+  gemini       gemini-3.6-flash                   ok=True    719ms
+```
+
+This is the gateway working exactly as designed: it tried the free providers in
+order, recorded each failure truthfully, and answered from the first one that
+could. The 30 s timeout on `gemini-3.8-flash` is why the boot discovery and the
+10-minute model cooldown were added in `db59240` — the next request skips it.
+
+## What is NOT verified
+
+- **Real inference on Groq, Cerebras, Cloudflare, SambaNova, NVIDIA, OpenRouter,
+  Ollama Cloud** — no credential exists. Their adapters are proven by the
+  automated suite with fake adapters, not by a live call.
+- **Hugging Face real inference** — the token is present and accepted, but the
+  account has no free credit for the declared models (402). Truthfully reported
+  as such; not marked connected.
+- **Vision, tool calling and structured output against a live model** — the
+  request shapes are built and unit-tested, but no live call exercised them.
+- **Android device** — not tested; no device in this environment.

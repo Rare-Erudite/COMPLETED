@@ -1,48 +1,49 @@
 # IMPLEMENTATION_CHANGELOG
 
-## `a006105` — fix(gateway): self-heal retired Gemini model ids; report 402 truthfully
+## `db59240` — live model discovery + mandated reports
 
-Found by deploying and reading the live audit, not by guessing.
+- `ModelGateway.discoverModels()` runs once per process before the first
+  request. A retired model id is replaced by one the account can actually call.
+- 17 mandated report documents added under `documents/rare-gateway/`.
+- Suite: 105 checks, `tsc` clean.
 
-- `adapters/gemini.ts`: declares the current free Flash models newest-first
-  (`gemini-3.8-flash`, `3.6-flash`, `3.5-flash-lite`, `3.1-flash-lite`,
-  `3-flash-preview`, then the legacy 2.5 ids). Adds `discoverModels()` which
-  refreshes from `/models`, keeping only `generateContent`-capable Flash/Gemma
-  ids so discovery can never introduce a paid model.
-- `ModelGateway.ts`: on a 404 / "no longer available", calls the adapter's
-  `discoverModels()` so the next request uses a live model.
-- `openai-compatible-base.ts`: 402 now reads "has no free credit for this model"
-  instead of the misleading "refused by policy".
+## `34f5850` — keep-alive race + model cooldown
 
-## `6774bc9` — feat(gateway): multi-provider free-tier gateway
+- **Real defect fixed:** `httpServer.keepAliveTimeout` was Node's 5 s default
+  while undici keeps a socket pooled longer. The server closed sockets the client
+  was about to reuse, failing requests with `UND_ERR_SOCKET: other side closed`.
+  This surfaced as a spurious "fetch failed" mid-suite and looked like a product
+  bug. Now 65 s / `headersTimeout` 66 s.
+- A model that times out is demoted for 10 minutes instead of paying the same
+  timeout on every request (observed: `gemini-3.8-flash` 30 s vs `3.6-flash`
+  1.1 s).
+- Test harness retries transient socket errors and records the server's exit
+  code/signal, so a crash is no longer indistinguishable from a flaky socket.
+- The long-audio fixture's bitrate is bounded so the suite stays inside the
+  2 GB container limit.
 
-- **New adapters:** `huggingface.ts`, `cerebras.ts`, `sambanova.ts`,
-  `nvidia.ts`. Twelve providers total.
-- **Groq:** Qwen id corrected to `qwen/qwen3.8-27b`; vision + parallel-tool
-  metadata; model ids overridable by env.
-- **Quota:** `QuotaLedger` now tracks per-minute requests, per-day requests,
-  tokens per day/minute and Cloudflare neurons per day.
-- **Router:** health-first ranking (a failing provider sinks below a healthy
-  one), capability/vision matching, latency tie-break at >250 ms.
-- **Gateway:** latency EMA per provider, health-aware skipping, streaming
-  failover, `testProvider()`, persisted preferred model.
-- **Chat path:** `ProviderRegistry.streamOnline()` added; the SSE handler in
-  `server.ts` now uses it. Previously it called `gemini.generateStream()`
-  directly, bypassing the gateway — so GPT-OSS 120B was never used for streamed
-  chat.
-- **Endpoints:** `GET /api/v1/gateway/audit`, `POST /api/v1/gateway/test`
-  (developer-gated), `POST /api/v1/gateway/select` now accepts `modelId` and
-  persists the choice in `app_settings`.
-- **UI:** `ProviderHubView.tsx` rebuilt — primary-intelligence panel, provider
-  cards with truthful state and quota, test button, model catalogue, recent
-  requests, local runtimes.
-- **Client:** `src/api.ts` public-path list now includes the gateway read-only
-  routes (a test caught this).
-- **Tests:** 24 gateway checks.
+## `6774bc9` — multi-provider gateway
 
-## `9ba961d` — docs
+- Four new adapters: Hugging Face, Cerebras, SambaNova, NVIDIA NIM (12 total).
+- Groq Qwen id corrected to `qwen/qwen3.8-27b`; vision + parallel-tool metadata.
+- Multi-window quota: per-minute, per-day, token and neuron budgets.
+- Router: health-first ranking, capability/vision matching, latency tie-break.
+- Gateway: latency EMA, health-aware skipping, streaming failover, `testProvider`.
+- **Streamed chat now goes through the gateway.** It previously called
+  `gemini.generateStream()` directly, so GPT-OSS 120B was never used for chat.
+- New endpoints: `/api/v1/gateway/audit`, `/api/v1/gateway/test`; `/select` now
+  persists the choice across restarts.
+- `ProviderHubView` rebuilt as a real model-management interface.
+- 24 gateway tests.
+
+## `9ba961d` — documentation
+
+- Initial gateway documentation.
 
 ## `74c98bf` — gateway core
 
-Types, quota, audit, router, ModelGateway, index, eight adapters, registry
-wiring, endpoints, UI section, env vars.
+- `types.ts`, `quota.ts`, `audit.ts`, `router.ts`, `ModelGateway.ts`, `index.ts`.
+- Eight adapters: Groq, Cloudflare, OpenRouter, Ollama Cloud, Gemini, Anthropic,
+  OpenAI, local.
+- `ProviderRegistry.generateOnline` routes through the gateway first.
+- `/api/v1/gateway/{status,models,health,select}`.
