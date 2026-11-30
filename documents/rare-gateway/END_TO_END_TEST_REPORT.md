@@ -87,6 +87,35 @@ order, recorded each failure truthfully, and answered from the first one that
 could. The 30 s timeout on `gemini-3.8-flash` is why the boot discovery and the
 10-minute model cooldown were added in `db59240` — the next request skips it.
 
+
+### Final latency verification (build `70dfb6d`)
+
+After lowering the per-attempt timeout to 10s and ordering Gemini's curated list
+by what actually answers:
+
+```
+CHAT 1  → {"reply":"RUN1","modelUsed":"gemini:gemini-3.6-flash"}   wall 3.07s
+CHAT 2  → {"reply":"RUN2","modelUsed":"gemini:gemini-3.6-flash"}   wall 2.56s
+
+audit: outcome=ok by=gemini:gemini-3.6-flash total=1040ms  (1 attempt)
+audit: outcome=ok by=gemini:gemini-3.6-flash total=1439ms  (2 HF 402s, then answer)
+```
+
+Before these two fixes the same request took 30–32s because a single advertised-
+but-not-serving model id consumed the whole attempt budget.
+
+### Root causes found and fixed during live verification
+
+1. **Streamed chat bypassed the gateway** — `server.ts` called
+   `gemini.generateStream()` directly, so GPT-OSS 120B was never used for chat.
+2. **Keep-alive race** — Node's 5s `keepAliveTimeout` closed sockets undici was
+   about to reuse (`UND_ERR_SOCKET`), failing requests mid-suite.
+3. **OOM kill** — the container had ~200MB free and the cgroup SIGKILLed the
+   server mid-suite (exit 137), surfacing as a bare `fetch failed`.
+4. **30s attempt timeout** — one dead model id consumed the entire request.
+5. **Stale curated model list** — `gemini-2.5-flash` is retired for new accounts;
+   the list now refreshes from `/models` at boot.
+
 ## What is NOT verified
 
 - **Real inference on Groq, Cerebras, Cloudflare, SambaNova, NVIDIA, OpenRouter,
