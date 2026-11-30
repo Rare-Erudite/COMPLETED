@@ -58,6 +58,9 @@ import { StoreDeviceCommandQueue } from './src/server/scheduler/DeviceCommandQue
 import { createDispatcher } from './src/server/scheduler/dispatcher.js';
 import { parseSchedule, nextRunAfter, isValidTimeZone } from './src/server/scheduler/cron.js';
 import { ProviderRegistry } from './src/server/providers/ProviderRegistry.js';
+import { specialistRankings } from './src/server/gateway/capability.js';
+import { ALL_CATEGORIES, CATEGORY_LABELS } from './src/server/gateway/taxonomy.js';
+import { runBenchmark } from './src/server/gateway/benchmark.js';
 import { buildRareSystemPrompt } from './src/server/providers/RarePrompt.js';
 import { prepareConversationContext } from './src/server/providers/ConversationContext.js';
 import { extractMemories } from './src/server/chat/MemoryExtractor.js';
@@ -3014,6 +3017,159 @@ app.post('/api/v1/gateway/select', async (req, res) => {
     preferredProvider: providerRegistry.getPreferredProvider(),
     preferredModel: gateway.getPreferredModel() ?? null,
   });
+});
+
+// -----------------------------------------------------------------------------
+// Model Intelligence Ecosystem
+//
+// Task-aware routing, specialist rankings, multi-model orchestration and
+// benchmarking. Everything here reads the real gateway catalogue and the real
+// task-state store — no hardcoded rankings, no fake provider counts.
+// -----------------------------------------------------------------------------
+
+// The specialist ranking table: which models RARE considers strongest for each
+// activity, with the evidence behind each position.
+app.get('/api/v1/gateway/specialists', async (req, res) => {
+  try {
+    const gateway = providerRegistry.getGateway();
+    const catalogue = gateway.catalogue();
+    const statuses = gateway.status();
+    const availableProviders = new Set(
+      statuses
+        .filter((s) => s.state === 'connected_tested' || s.state === 'connected_untested')
+        .map((s) => s.provider as string),
+    );
+    const unhealthyProviders = new Set(
+      statuses.filter((s) => s.state === 'auth_failed' || s.state === 'configured_unavailable').map((s) => s.provider as string),
+    );
+    const only = typeof req.query.category === 'string' ? [req.query.category as any] : ALL_CATEGORIES;
+    const rankings = specialistRankings(only, catalogue, { availableProviders, unhealthyProviders });
+    res.json({
+      success: true,
+      categories: rankings.map((r) => ({
+        category: r.category,
+        label: CATEGORY_LABELS[r.category],
+        ranked: r.ranked.map((m) => ({
+          model: m.model.id,
+          displayName: m.model.displayName,
+          provider: m.model.provider,
+          score: m.score,
+          source: m.source,
+          confidence: m.confidence,
+          available: m.available,
+          reason: m.reason,
+        })),
+      })),
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: { message: err.message } });
+  }
+});
+
+// Classify a request without running it — shows what RARE thinks the task is
+// and which specialist it would pick, and why.
+app.post('/api/v1/gateway/classify', async (req, res) => {
+  try {
+    const text = typeof req.body?.text === 'string' ? req.body.text : '';
+    if (!text.trim()) return res.status(400).json({ error: { message: 'text is required.' } });
+    const orchestrator = providerRegistry.getOrchestrator();
+    const decision = orchestrator.decide({
+      messages: [{ role: 'user', content: text }],
+      task: req.body?.task,
+    });
+    res.json({
+      success: true,
+      classification: decision.classification,
+      routedCategory: decision.routedCategory,
+      chosen: decision.chosen
+        ? { model: decision.chosen.model.id, provider: decision.chosen.model.provider, score: decision.chosen.score, reason: decision.chosen.reason }
+        : null,
+      usedFallback: decision.usedFallback,
+      reason: decision.reason,
+      ranking: decision.ranking.slice(0, 8).map((r) => ({
+        model: r.model.id,
+        score: r.score,
+        available: r.available,
+        reason: r.reason,
+      })),
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: { message: err.message } });
+  }
+});
+
+// Run a benchmark suite against one model. Developer-gated: it spends real
+// free-tier requests.
+app.post('/api/v1/gateway/benchmark', async (req, res) => {
+  if (!(await isDeveloperSessionAuthorized(req))) {
+    return res.status(403).json({ error: { message: 'Developer authorization required.' } });
+  }
+  const modelId = typeof req.body?.modelId === 'string' ? req.body.modelId.trim() : '';
+  if (!modelId) return res.status(400).json({ error: { message: 'modelId is required.' } });
+  try {
+    const gateway = providerRegistry.getGateway();
+    const model = gateway.catalogue().find((m) => m.id === modelId);
+    if (!model) return res.status(404).json({ error: { message: `Unknown model "${modelId}".` } });
+    if (!model.freeEligible) return res.status(409).json({ error: { message: 'Paid model refused by policy.' } });
+    const report = await runBenchmark(gateway, model, { mode: 'live' });
+    return res.json({ success: true, report });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { message: err.message } });
+  }
+});
+
+// List long-running tasks and their checkpoints.
+app.get('/api/v1/gateway/tasks', async (_req, res) => {
+  try {
+    const orchestrator = providerRegistry.getOrchestrator();
+    const tasks = await orchestrator.list();
+    res.json({
+      success: true,
+      tasks: tasks.map((t) => ({
+        taskId: t.taskId,
+        objective: t.objective,
+        primaryCategory: t.primaryCategory,
+        status: t.status,
+        currentStage: t.currentStage,
+        stages: t.stages.map((s) => ({ id: s.id, name: s.name, status: s.status, model: s.model })),
+        handovers: t.handovers.length,
+        updatedAt: t.updatedAt,
+      })),
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: { message: err.message } });
+  }
+});
+
+// One task's full state, plus the compact handover package a new model receives.
+app.get('/api/v1/gateway/tasks/:taskId', async (req, res) => {
+  try {
+    const orchestrator = providerRegistry.getOrchestrator();
+    const state = await orchestrator.load(req.params.taskId);
+    if (!state) return res.status(404).json({ error: { message: 'Unknown task.' } });
+    res.json({
+      success: true,
+      state,
+      handover: orchestrator.handoverPackage(state),
+      handoverPrompt: orchestrator.handoverPrompt(state),
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: { message: err.message } });
+  }
+});
+
+// Resume a paused task after a provider recovers.
+app.post('/api/v1/gateway/tasks/:taskId/resume', async (req, res) => {
+  if (!(await isDeveloperSessionAuthorized(req))) {
+    return res.status(403).json({ error: { message: 'Developer authorization required.' } });
+  }
+  try {
+    const orchestrator = providerRegistry.getOrchestrator();
+    const result = await orchestrator.resume(req.params.taskId);
+    res.status(result.resumed ? 200 : 409).json({ success: result.resumed, ...result });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: { message: err.message } });
+  }
 });
 
 app.get('/api/v1/providers/local-status', async (_req, res) => {

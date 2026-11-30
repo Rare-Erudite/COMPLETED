@@ -14,6 +14,8 @@
 import { AuditLog } from './audit.js';
 import { QuotaLedger, FREE_POLICY } from './quota.js';
 import { planRoute, isFreeEligible, PROVIDER_PRIORITY } from './router.js';
+import { classifyTask, outputBudget } from './taxonomy.js';
+import { profileFor } from './capability.js';
 import {
   PaidModelRefusedError,
   ProviderAuthError,
@@ -231,7 +233,9 @@ export class ModelGateway {
     // A model that recently timed out is moved to the back of the chain rather
     // than dropped, so it is still tried if nothing else can answer.
     const now = Date.now();
+    const allowed = req.allowedModels ? new Set(req.allowedModels) : null;
     const eligible = plan.chain.filter((m) => {
+      if (allowed && !allowed.has(m.id)) return false;
       const adapter = this.adapters.get(m.provider);
       return !!adapter && adapter.isConfigured() && this.quota.canSpend(m.provider);
     });
@@ -262,7 +266,20 @@ export class ModelGateway {
       const attemptStart = Date.now();
       this.quota.record(model.provider);
       try {
-        const result = await this.withTimeout(adapter.complete(model, req), this.attemptTimeoutMs);
+        // Phase 9: a reasoning model spends part of its completion budget on
+        // hidden reasoning tokens. A flat small cap leaves `content` empty even
+        // though the model "answered". Size the budget per model and task, and
+        // retry once with a larger budget if the visible answer came back blank.
+        const budgeted = this.budgetedRequest(req, model);
+        let result = await this.withTimeout(adapter.complete(model, budgeted), this.attemptTimeoutMs);
+        if (!result.text?.trim() && profileFor(model).reasoningModel) {
+          const retry = this.budgetedRequest(req, model, (budgeted.maxTokens ?? 2048) * 2);
+          result = await this.withTimeout(adapter.complete(model, retry), this.attemptTimeoutMs);
+        }
+        // A blank visible answer is a failure, never a success.
+        if (!result.text?.trim() && !result.toolCalls?.length) {
+          throw new Error(`${model.id} returned an empty visible response`);
+        }
         const latencyMs = Date.now() - attemptStart;
         attempts.push({ provider: model.provider, model: model.id, ok: true, latencyMs });
         this.tested.add(model.provider);
@@ -482,9 +499,13 @@ export class ModelGateway {
   }
 
   private stateFor(id: ProviderId, adapter: ProviderAdapter): ConnectionState {
-    if (!FREE_POLICY[id].freeTier) return 'paid_blocked';
+    const policy = FREE_POLICY[id];
+    if (!policy.freeTier) return 'paid_blocked';
     if (this.authFailed.has(id)) return 'auth_failed';
     if (!adapter.isConfigured()) return 'requires_credentials';
+    // Credential works but the account cannot run inference without paying.
+    // Reported as its own state so the UI never implies the provider is usable.
+    if (policy.freeAccessUnavailable) return 'free_access_unavailable';
     if (!this.quota.canSpend(id)) return 'quota_exhausted';
     if (this.unreachable.has(id)) return 'configured_unavailable';
     return this.tested.has(id) ? 'connected_tested' : 'connected_untested';
@@ -512,6 +533,16 @@ export class ModelGateway {
           state: 'requires_credentials',
           reachable: false,
           detail: `Missing: ${adapter.requiredEnv.join(', ') || 'credential'}`,
+          checkedAt: new Date().toISOString(),
+        });
+        continue;
+      }
+      if (FREE_POLICY[id].freeAccessUnavailable) {
+        out.push({
+          provider: id,
+          state: 'free_access_unavailable',
+          reachable: true,
+          detail: FREE_POLICY[id].note,
           checkedAt: new Date().toISOString(),
         });
         continue;
@@ -587,6 +618,23 @@ export class ModelGateway {
       if (err instanceof ProviderAuthError) this.authFailed.add(providerId);
       return { ok: false, error: message, latencyMs: Date.now() - started };
     }
+  }
+
+  /**
+   * Size the output budget for a model and request (Phase 9).
+   *
+   * A reasoning model needs headroom for hidden reasoning tokens; a plain chat
+   * model does not. The budget therefore depends on the model's profile and the
+   * task's complexity, not on one global constant.
+   */
+  private budgetedRequest(req: GatewayRequest, model: ModelDescriptor, override?: number): GatewayRequest {
+    const text = req.messages.map((m) => m.content).join('\n');
+    const classification = classifyTask(text, req.task, req.messages.some((m) => (m.images?.length ?? 0) > 0));
+    const budget = outputBudget(classification, {
+      reasoningModel: profileFor(model).reasoningModel,
+      requested: override ?? req.maxTokens,
+    });
+    return { ...req, maxTokens: budget };
   }
 
   private withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {

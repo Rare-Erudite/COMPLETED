@@ -38,6 +38,12 @@ export interface FreePolicy {
   keyUrl?: string;
   /** Whether a payment method is required to use the free tier at all. */
   requiresBilling?: boolean;
+  /**
+   * True when the credential authenticates but the account cannot actually run
+   * inference without adding a payment method. Verified live, not assumed.
+   * Such a provider is excluded from routing and reported honestly.
+   */
+  freeAccessUnavailable?: boolean;
 }
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -89,9 +95,10 @@ export const FREE_POLICY: Record<ProviderId, FreePolicy> = {
     freeTier: true,
     requestsPerWindow: 300,
     windowMs: DAY,
-    note: 'Free Inference Providers tier with monthly credits; rate-limited.',
+    note: 'Token authenticates, but inference returns HTTP 402 — this account has no free credit. Reported truthfully; not marked inference-ready.',
     keyUrl: 'https://huggingface.co/settings/tokens',
     requiresBilling: false,
+    freeAccessUnavailable: true,
   },
   cerebras: {
     provider: 'cerebras',
@@ -108,9 +115,10 @@ export const FREE_POLICY: Record<ProviderId, FreePolicy> = {
     freeTier: true,
     requestsPerWindow: 200,
     windowMs: DAY,
-    note: 'Free developer tier with a daily request cap.',
+    note: 'Credential authenticates, but every inference call returns HTTP 402 PAYMENT_METHOD_REQUIRED. Free access is unavailable on this account until a payment method is added — which the zero-cost policy forbids. Excluded from routing.',
     keyUrl: 'https://cloud.sambanova.ai/apis',
-    requiresBilling: false,
+    requiresBilling: true,
+    freeAccessUnavailable: true,
   },
   nvidia: {
     provider: 'nvidia',
@@ -242,6 +250,7 @@ export class QuotaLedger {
   canSpend(provider: ProviderId): boolean {
     const policy = FREE_POLICY[provider];
     if (!policy.freeTier) return false;
+    if (policy.freeAccessUnavailable) return false;
     if (policy.requestsPerWindow === null) return true;
     const e = this.entry(provider);
     if (e.used >= policy.requestsPerWindow) return false;

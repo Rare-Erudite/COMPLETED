@@ -8,6 +8,8 @@ import { LocalTransformersServerProvider } from './LocalTransformersServerProvid
 import { MemoryStore } from '../storage/MemoryStore.js';
 import { ToolExecutor } from '../tools/ToolExecutor.js';
 import { createGateway, type ModelGateway, type LocalAdapter } from '../gateway/index.js';
+import { TaskOrchestrator } from '../gateway/orchestrator.js';
+import { MemoryTaskStatePersistence, type TaskStatePersistence } from '../gateway/taskState.js';
 
 export class ProviderRegistry {
   private offlineEngine: OfflineCognitiveEngine;
@@ -22,6 +24,9 @@ export class ProviderRegistry {
   /** Central gateway: the single path to every remote model. */
   private gateway: ModelGateway;
   private gatewayLocal: LocalAdapter;
+  /** Task-aware routing, category failover and multi-model handover. */
+  private orchestrator: TaskOrchestrator;
+  private taskPersistence: TaskStatePersistence;
 
   constructor(memoryStore: MemoryStore, toolExecutor: ToolExecutor) {
     this.offlineEngine = new OfflineCognitiveEngine(memoryStore, toolExecutor);
@@ -52,6 +57,28 @@ export class ProviderRegistry {
     if (process.env.RARE_AUTOLOAD_LOCAL === '1') {
       this.localTransformersProvider.preload();
     }
+
+    // Task-aware orchestration. Persistence defaults to in-memory; a durable
+    // backend can be injected with setTaskPersistence() once the DB is wired.
+    this.taskPersistence = new MemoryTaskStatePersistence();
+    this.orchestrator = new TaskOrchestrator({
+      gateway: this.gateway,
+      persistence: this.taskPersistence,
+    });
+  }
+
+  /** Swap in a durable task-state store (e.g. Supabase) after construction. */
+  public setTaskPersistence(persistence: TaskStatePersistence): void {
+    this.taskPersistence = persistence;
+    this.orchestrator = new TaskOrchestrator({
+      gateway: this.gateway,
+      persistence,
+    });
+  }
+
+  /** The task-aware orchestrator (specialist routing, handover, checkpoints). */
+  public getOrchestrator(): TaskOrchestrator {
+    return this.orchestrator;
   }
 
   public setPreferredProvider(id: string): void {

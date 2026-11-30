@@ -65,6 +65,7 @@ import { runSchedulerCapabilityTests } from './test_scheduler_capability.js';
 import { runCompletionPhaseTests } from './test_completion_phase.js';
 import { runNaturalLanguageTests } from './test_natural_language_e2e.js';
 import { runGatewayTests } from './test_gateway.js';
+import { runModelIntelligenceTests } from './test_model_intelligence.js';
 
 function findFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -270,6 +271,16 @@ async function main() {
     await runContentEngineTests();
     console.log();
     await runGatewayTests();
+    console.log();
+    {
+      console.log('[Test Group] Model intelligence ecosystem (task routing, specialists, handover)');
+      const mi = await runModelIntelligenceTests();
+      console.log(`  ${mi.passed} passed, ${mi.failed} failed`);
+      if (mi.failed > 0) {
+        for (const f of mi.failures) console.log(`  FAIL: ${f}`);
+        throw new Error(`Model intelligence: ${mi.failed} assertion(s) failed.`);
+      }
+    }
     console.log();
     await runChatPipelineTests();
     await runDeviceActionTests();

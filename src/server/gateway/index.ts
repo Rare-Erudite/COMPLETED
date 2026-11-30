@@ -25,6 +25,11 @@ export { QuotaLedger, FREE_POLICY } from './quota.js';
 export { AuditLog, redactSecrets } from './audit.js';
 export { planRoute, PROVIDER_PRIORITY, isFreeEligible } from './router.js';
 export { LocalAdapter } from './adapters/local.js';
+export * from './taxonomy.js';
+export * from './capability.js';
+export * from './taskState.js';
+export * from './orchestrator.js';
+export * from './benchmark.js';
 
 export interface GatewayBundle {
   gateway: ModelGateway;

@@ -213,6 +213,29 @@ export class OpenAICompatibleBase {
     return { text: full, usage };
   }
 
+  /**
+   * Fetch the vendor's live model list.
+   *
+   * Returns the raw ids the account can actually call. The adapter decides which
+   * of them to keep (e.g. OpenRouter keeps only `:free`). Returns null when the
+   * endpoint is unavailable, so the curated list stays in place.
+   */
+  async fetchModelIds(): Promise<string[] | null> {
+    const path = this.config.modelsPath ?? '/models';
+    try {
+      const res = await fetch(`${this.config.baseUrl}${path}`, {
+        headers: this.headers(),
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!res.ok) return null;
+      const json: any = await res.json();
+      const rows = Array.isArray(json?.data) ? json.data : Array.isArray(json) ? json : [];
+      return rows.map((m: any) => String(m?.id ?? '')).filter(Boolean);
+    } catch {
+      return null;
+    }
+  }
+
   /** Probe `GET /models` — the cheapest way to prove the credential works. */
   async healthCheck(): Promise<ProviderHealth> {
     const checkedAt = new Date().toISOString();
