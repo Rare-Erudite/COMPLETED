@@ -61,6 +61,8 @@ export class ModelGateway {
   private modelCooldown = new Map<string, number>();
   /** How long a timed-out model is demoted before it is tried again. */
   private static readonly COOLDOWN_MS = 10 * 60 * 1000;
+  /** Whether the one-time boot discovery has run. */
+  private discoveryDone = false;
   /** Operator-selected preferred model id. */
   private preferredModel?: string;
 
@@ -125,6 +127,31 @@ export class ModelGateway {
     return out;
   }
 
+  /**
+   * Ask every adapter that supports it to refresh its model list from the
+   * vendor's live `/models` endpoint.
+   *
+   * This matters because a curated list goes stale: Google retired
+   * `gemini-2.5-flash` for new accounts, and a curated id that no longer exists
+   * costs a full timeout on every request before failover. Discovery replaces
+   * the guess with what the account can actually call. It is best-effort and
+   * never throws — a failed refresh leaves the curated list in place.
+   */
+  async discoverModels(): Promise<void> {
+    await Promise.all(
+      [...this.adapters.values()].map(async (adapter) => {
+        const refreshable = adapter as any;
+        if (typeof refreshable.discoverModels !== 'function') return;
+        if (typeof refreshable.needsDiscovery === 'function' && !refreshable.needsDiscovery()) return;
+        try {
+          await refreshable.discoverModels();
+        } catch {
+          // Best-effort: the curated catalogue stays usable.
+        }
+      }),
+    );
+  }
+
   /** Providers that are configured and still inside their free allowance. */
   private usableProviders(): Set<ProviderId> {
     const usable = new Set<ProviderId>();
@@ -161,6 +188,13 @@ export class ModelGateway {
     const requestId = req.requestId ?? `gw_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
     const started = Date.now();
     const attempts: AttemptRecord[] = [];
+
+    // Refresh the catalogue once per process before the first real request, so
+    // a retired model id is replaced by one the account can actually call.
+    if (!this.discoveryDone) {
+      this.discoveryDone = true;
+      await this.discoverModels();
+    }
 
     // An operator-selected model is the default when the caller did not pin one.
     const effective: GatewayRequest = {

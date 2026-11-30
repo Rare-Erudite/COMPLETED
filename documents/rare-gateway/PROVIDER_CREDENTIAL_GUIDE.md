@@ -1,99 +1,65 @@
 # PROVIDER_CREDENTIAL_GUIDE
 
-For every provider RARE supports: the official key page, what the credential is,
-whether genuine free inference exists, whether billing is required, and the
-verifiable free quota.
+How to add a provider credential **without** pasting it into a chat message.
 
-**How to add a key (never paste it into chat):**
-Vercel → project `rareproject` → Settings → Environment Variables → add the
-variable for **Production and Preview** → redeploy. The gateway picks it up on
-the next request; no code change and no APK rebuild.
+## The rule
 
----
+Never send a key in a conversation, a commit, a report or a log. Add it to the
+Vercel project environment, which is the store the production runtime reads.
 
-## Priority providers
+## Steps (Vercel dashboard)
 
-### Groq — `GROQ_API_KEY`
-- Key page: https://console.groq.com/keys
-- Credential: API key only.
-- Free inference: **yes**, genuine.
-- Billing: **not required**.
-- Quota (documented): ~30 req/min, 1,000 req/day, 8k tok/min, 200k tok/day for
-  GPT-OSS 120B. Enforced in `FREE_POLICY.groq`.
+1. Open the project → **Settings** → **Environment Variables**.
+2. Add the variable name exactly as listed below.
+3. Select **Production** and **Preview**.
+4. Paste the value, save.
+5. Redeploy (or wait for the next deployment) — environment changes only reach a
+   running function on a new deployment.
 
-### Google Gemini — `GEMINI_API_KEY` ✅ already present
-- Key page: https://aistudio.google.com/apikey
-- Credential: API key only.
-- Free inference: **yes**.
-- Billing: **not required**.
-- Quota: free input/output tokens on Gemini 3.8 Flash, 3.6 Flash, 3.5
-  Flash-Lite, 3.1 Flash-Lite, 3 Flash Preview. Per-project limits; daily reset
-  at midnight Pacific. Free-tier prompts may be used to improve Google products.
-- Note: `gemini-2.5-flash` is retired for new users (404). The adapter now
-  declares the current models and self-heals via `/models` discovery.
+## Steps (Vercel CLI, if preferred)
 
-### Cloudflare Workers AI — `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`
-- Key page: https://dash.cloudflare.com/profile/api-tokens
-- Credential: API token **and** the account id (both required).
-- Free inference: **yes**.
-- Billing: **not required** for the free allocation.
-- Quota: 10,000 Neurons/day. Enforced in `FREE_POLICY.cloudflare`.
+```bash
+vercel env add GROQ_API_KEY production
+vercel env add GROQ_API_KEY preview
+```
 
-### OpenRouter — `OPENROUTER_API_KEY`
-- Key page: https://openrouter.ai/keys
-- Credential: API key only.
-- Free inference: **yes**, but only `:free` model variants.
-- Billing: **not required** for `:free` variants.
-- Quota: 50 requests/day without purchased credit. Only `:free` ids are declared,
-  so a paid variant cannot be selected.
+The CLI prompts for the value on stdin, so it never appears in shell history.
 
-### Ollama Cloud — `OLLAMA_API_KEY`
-- Key page: https://ollama.com/settings/keys
-- Credential: API key only.
-- Free inference: **yes** (free plan).
-- Billing: **not required** for the free plan.
-- Quota: limited concurrency and weekly session caps on the free plan.
+## Variable names
 
-### Hugging Face — `HF_TOKEN` ✅ already present
-- Key page: https://huggingface.co/settings/tokens
-- Credential: access token.
-- Free inference: **yes**, credit-based via Inference Providers.
-- Billing: **not required** for the free credit allowance.
-- **Live finding:** the existing token is valid (models endpoint accepts it) but
-  inference returned **402 — no credit** for the declared models. That is an
-  account credit limitation, not a policy refusal, and is now reported as such.
-  Adding credit or choosing a model the account can access would enable it.
+| Provider | Variable(s) |
+|---|---|
+| Groq | `GROQ_API_KEY` |
+| Cerebras | `CEREBRAS_API_KEY` |
+| Cloudflare Workers AI | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` |
+| SambaNova | `SAMBANOVA_API_KEY` |
+| NVIDIA NIM | `NVIDIA_API_KEY` |
+| OpenRouter | `OPENROUTER_API_KEY` |
+| Hugging Face | `HF_TOKEN` |
+| Ollama Cloud | `OLLAMA_API_KEY` |
+| Google Gemini | `GEMINI_API_KEY` |
 
-### Cerebras — `CEREBRAS_API_KEY`
-- Key page: https://cloud.cerebras.ai/
-- Credential: API key only.
-- Free inference: **yes**.
-- Billing: **not required**.
-- Quota: ~30 req/min, 1M tokens/day on supported models.
+## After adding
 
-### SambaNova — `SAMBANOVA_API_KEY`
-- Key page: https://cloud.sambanova.ai/apis
-- Credential: API key only.
-- Free inference: **yes**.
-- Billing: **not required**.
-- Quota: free developer tier with a daily request cap.
+No code change and no APK rebuild is needed. The next request re-reads the
+environment, the provider moves from `requires_credentials` to
+`connected_untested`, and the first successful call moves it to
+`connected_tested`. Confirm on the Model Management screen, or:
 
-### NVIDIA NIM — `NVIDIA_API_KEY`
-- Key page: https://build.nvidia.com/
-- Credential: API key only.
-- Free inference: **yes** (developer credits).
-- Billing: **not required** for the free credits.
-- Quota: free developer credits; a self-hosted NIM container can be pointed at
-  with `NVIDIA_BASE_URL`.
+```bash
+curl https://<deployment>/api/v1/gateway/status
+```
 
----
+## Model-id overrides
 
-## Rejected by the zero-cost policy
+If a vendor renames a model, set the override instead of editing code:
 
-### Anthropic — `ANTHROPIC_API_KEY`
-- Key page: https://console.anthropic.com/settings/keys
-- Free inference: **no**. Billing required. → `paid_blocked`, never called.
+`GROQ_PRIMARY_MODEL`, `GROQ_QWEN_MODEL`, `OPENAI_MODEL`, plus the `*_BASE_URL`
+overrides for a self-hosted or regional endpoint.
 
-### OpenAI — `OPENAI_API_KEY`
-- Key page: https://platform.openai.com/api-keys
-- Free inference: **no**. Billing required. → `paid_blocked`, never called.
+## What not to do
+
+- Do not put a key in `NEXT_PUBLIC_*` or any client-visible variable.
+- Do not put a key in the APK, the web bundle, or a database row.
+- Do not add a paid provider expecting it to work — Anthropic and OpenAI are
+  refused by policy regardless of whether a key is present.
