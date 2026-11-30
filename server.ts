@@ -285,7 +285,24 @@ const appSettings = durableStateStore.trackObject('app_settings', {
   assistantName: 'RARE',
   autonomyLevel: 2,
   activeTheme: 'blue' as ActiveTheme,
+  preferredProvider: null as string | null,
+  preferredModel: null as string | null,
 });
+
+// Restore the operator's persisted model selection so a restart does not reset
+// the primary model. The gateway validates it and refuses a paid model.
+try {
+  const savedProvider = (appSettings as any).preferredProvider;
+  const savedModel = (appSettings as any).preferredModel;
+  if (typeof savedProvider === 'string' && savedProvider) {
+    providerRegistry.setPreferredProvider(savedProvider);
+  }
+  if (typeof savedModel === 'string' && savedModel) {
+    providerRegistry.getGateway().setPreferredModel(savedModel);
+  }
+} catch {
+  // A corrupt saved selection must never stop the server from booting.
+}
 
 // Developer grants and the passkey verifier are stored durably by the auth store.
 const developerAuthFailures = new Map<string, { count: number; resetAt: number }>();
@@ -618,6 +635,12 @@ const PUBLIC_API_PATHS = new Set([
   '/api/intelligence/status', '/api/integration/rare-intelligence',
   '/api/v1/engine/health', '/api/v1/engine/status', '/api/v1/providers/available',
   '/api/v1/providers/local-status',
+  // Gateway status/models/health are read-only and expose no secrets — only
+  // provider names, states and model ids. They sit alongside the provider
+  // status routes above so the UI can render truthful state before sign-in.
+  // `/api/v1/gateway/select` is NOT public: it mutates the preferred provider
+  // and re-checks developer authorization inside the route.
+  '/api/v1/gateway/status', '/api/v1/gateway/models', '/api/v1/gateway/health',
   // Keep the existing explicit 403 response for this privileged status endpoint.
   '/api/developer/status',
   '/api/user/guest-session', '/api/user/signup', '/api/user/login',
@@ -1898,22 +1921,22 @@ app.post('/api/conversations/:id/stream', async (req, res) => {
       }
     }
 
+    // Every model call goes through the central gateway. It streams from the
+    // selected free-eligible model, fails over to the next free provider on
+    // error, and reports which model actually answered. Previously this branch
+    // called Gemini directly, which bypassed the gateway entirely — so the
+    // primary GPT-OSS 120B model was never used for streamed chat.
     let fullReply = '';
-    const gemini = providerRegistry.getGeminiProvider();
-    if (await gemini.isAvailable()) {
-      for await (const chunk of gemini.generateStream(text, combinedContext, options as any)) {
-        fullReply += chunk;
-        send('delta', { text: chunk });
+    let answeredBy: { model?: string; provider?: string } = {};
+    for await (const chunk of providerRegistry.streamOnline(text, combinedContext, options as any)) {
+      if (chunk.done) {
+        answeredBy = { model: chunk.model, provider: chunk.provider };
+        break;
       }
-    } else {
-      // No streaming-capable provider: still answer for real, in one piece.
-      const result = await providerRegistry.generateOnline(text, combinedContext, options as any);
-      if (result.providerType === 'offline_cognitive' || !result.reply?.trim()) {
-        throw Object.assign(new Error('No online AI provider returned a response.'), { statusCode: 503 });
-      }
-      fullReply = result.reply.trim();
-      send('delta', { text: fullReply });
+      fullReply += chunk.delta;
+      send('delta', { text: chunk.delta });
     }
+    if (answeredBy.model) send('model', { model: answeredBy.model, provider: answeredBy.provider });
 
     if (!fullReply.trim()) throw Object.assign(new Error('The provider returned an empty response.'), { statusCode: 502 });
 
@@ -2869,6 +2892,130 @@ app.post('/api/v1/providers/load-local', async (_req, res) => {
 //   • local-ollama       — an Ollama daemon on the host
 //   • local-llamacpp     — a llama.cpp `llama-server` on the host
 // Nothing here is reported as ready unless a real probe succeeded.
+// -----------------------------------------------------------------------------
+// Central Model Gateway
+//
+// The gateway is the single path to every model. These routes expose its
+// truthful state: which providers are configured, which are free-eligible,
+// which have actually answered, and what the free allowance looks like.
+// -----------------------------------------------------------------------------
+
+app.get('/api/v1/gateway/status', async (_req, res) => {
+  try {
+    const gateway = providerRegistry.getGateway();
+    res.json({
+      success: true,
+      providers: gateway.status(),
+      quota: gateway.getQuota().snapshotAll(),
+      recent: gateway.getAudit().recent(20),
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: { message: err.message } });
+  }
+});
+
+app.get('/api/v1/gateway/models', async (_req, res) => {
+  try {
+    const gateway = providerRegistry.getGateway();
+    const catalogue = gateway.catalogue();
+    const statuses = gateway.status();
+    const usable = new Set(
+      statuses
+        .filter((s) => s.state === 'connected_tested' || s.state === 'connected_untested')
+        .map((s) => s.provider),
+    );
+    res.json({
+      success: true,
+      total: catalogue.length,
+      eligible: catalogue.filter((m) => m.freeEligible && usable.has(m.provider)).length,
+      models: catalogue,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: { message: err.message } });
+  }
+});
+
+app.get('/api/v1/gateway/health', async (_req, res) => {
+  try {
+    const gateway = providerRegistry.getGateway();
+    res.json({ success: true, health: await gateway.health() });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: { message: err.message } });
+  }
+});
+
+// Recent gateway attempts (which model answered, what failed, latency).
+app.get('/api/v1/gateway/audit', async (req, res) => {
+  try {
+    const limit = Math.min(Number(req.query.limit) || 50, 200);
+    const gateway = providerRegistry.getGateway();
+    res.json({ success: true, entries: gateway.getAudit().recent(limit) });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: { message: err.message } });
+  }
+});
+
+// Send one tiny real request to a single provider to prove inference works.
+// Developer-gated: it spends a request from that provider's free allowance.
+app.post('/api/v1/gateway/test', async (req, res) => {
+  if (!(await isDeveloperSessionAuthorized(req))) {
+    return res.status(403).json({ error: { message: 'Developer authorization required.' } });
+  }
+  const providerId = typeof req.body?.providerId === 'string' ? req.body.providerId.trim() : '';
+  if (!providerId) {
+    return res.status(400).json({ error: { message: 'providerId is required.' } });
+  }
+  try {
+    const gateway = providerRegistry.getGateway();
+    const result = await gateway.testProvider(providerId as any);
+    return res.status(result.ok ? 200 : 502).json({ success: result.ok, result });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { message: err.message } });
+  }
+});
+
+// Server-side provider selection. Changing the preferred provider never needs an
+// APK rebuild: the phone only ever talks to this backend.
+app.post('/api/v1/gateway/select', async (req, res) => {
+  if (!(await isDeveloperSessionAuthorized(req))) {
+    return res.status(403).json({ error: { message: 'Developer authorization required.' } });
+  }
+  const providerId = typeof req.body?.providerId === 'string' ? req.body.providerId.trim() : '';
+  const modelId = typeof req.body?.modelId === 'string' ? req.body.modelId.trim() : '';
+  const gateway = providerRegistry.getGateway();
+  const known = gateway.status().map((s) => s.provider);
+  if (!providerId || !known.includes(providerId as any)) {
+    return res.status(400).json({
+      error: { message: `Unknown provider. Known: ${known.join(', ')}` },
+    });
+  }
+  const target = gateway.status().find((s) => s.provider === providerId)!;
+  if (target.state === 'paid_blocked') {
+    return res.status(409).json({
+      error: { message: `${providerId} is paid-only and cannot be selected.` },
+    });
+  }
+  // An optional modelId pins a specific model within the provider. It is
+  // validated by the gateway, which refuses paid or unknown models.
+  if (modelId) {
+    const set = gateway.setPreferredModel(modelId);
+    if (!set.ok) return res.status(409).json({ error: { message: set.error } });
+  }
+  providerRegistry.setPreferredProvider(providerId);
+  // Persist the selection so it survives a restart and needs no APK rebuild.
+  try {
+    appSettings.preferredProvider = providerId;
+    appSettings.preferredModel = modelId || null;
+  } catch {
+    // appSettings is a tracked object; a write failure must not fail the request.
+  }
+  return res.json({
+    success: true,
+    preferredProvider: providerRegistry.getPreferredProvider(),
+    preferredModel: gateway.getPreferredModel() ?? null,
+  });
+});
+
 app.get('/api/v1/providers/local-status', async (_req, res) => {
   try {
     const [transformersInfo, ollamaInfo, llamacppInfo] = await Promise.all([
@@ -8178,6 +8325,18 @@ async function startServer() {
   // Vercel invokes the exported Express application as a function. It must
   // not start a second listener inside the serverless runtime.
   if (process.env.VERCEL === '1') return;
+
+  // Keep-alive must outlive the client's idle window.
+  //
+  // Node's default keepAliveTimeout is 5s, while undici (the fetch client used
+  // by the test suite and by any Node caller) keeps a socket in its pool for
+  // longer than that. The server then closes a socket the client is about to
+  // reuse, and the request fails with `UND_ERR_SOCKET: other side closed` —
+  // which surfaced as a spurious "fetch failed" mid-suite and looked like a
+  // product defect. Raising the server's idle window above the client's pool
+  // lifetime removes the race; headersTimeout is kept above it as Node requires.
+  httpServer.keepAliveTimeout = 65_000;
+  httpServer.headersTimeout = 66_000;
 
   await new Promise<void>((resolve, reject) => {
     const onError = (error: Error) => {

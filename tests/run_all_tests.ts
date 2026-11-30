@@ -64,6 +64,7 @@ import { runGeminiModelSelectionTests } from './test_gemini_model_selection.js';
 import { runSchedulerCapabilityTests } from './test_scheduler_capability.js';
 import { runCompletionPhaseTests } from './test_completion_phase.js';
 import { runNaturalLanguageTests } from './test_natural_language_e2e.js';
+import { runGatewayTests } from './test_gateway.js';
 
 function findFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -133,6 +134,12 @@ async function main() {
   const child = spawn(process.execPath, [tsxCli, 'server.ts'], {
     env: {
       ...process.env,
+      // Cap the server's V8 heap. The container gives this sandbox ~200 MB of
+      // free RAM, and an uncapped heap meant V8 let the RSS grow until the
+      // cgroup killed the process (exit 137) part-way through the suite, which
+      // surfaced as a bare "fetch failed". A cap makes V8 collect instead of
+      // being killed. It is a test-harness accommodation, not a product limit.
+      NODE_OPTIONS: [process.env.NODE_OPTIONS, '--max-old-space-size=384'].filter(Boolean).join(' '),
       PORT: String(port),
       NODE_ENV: process.env.NODE_ENV || 'test',
       // Tests must run from a clean checkout with no database configured.
@@ -157,6 +164,14 @@ async function main() {
   const serverLog: string[] = [];
   child.stdout?.on('data', (chunk) => serverLog.push(String(chunk)));
   child.stderr?.on('data', (chunk) => serverLog.push(String(chunk)));
+  // Record how the server died. Without this, a mid-suite crash surfaced only as
+  // "fetch failed / ECONNREFUSED" with no cause, which is indistinguishable from
+  // a flaky socket and hides a real defect.
+  let serverExit: { code: number | null; signal: string | null } | null = null;
+  child.once('exit', (code, signal) => {
+    serverExit = { code, signal };
+    serverLog.push(`\n[runner] SERVER EXITED code=${code} signal=${signal}\n`);
+  });
 
   let exitCode = 0;
   try {
@@ -253,6 +268,8 @@ async function main() {
     }
     console.log();
     await runContentEngineTests();
+    console.log();
+    await runGatewayTests();
     console.log();
     await runChatPipelineTests();
     await runDeviceActionTests();

@@ -7,6 +7,7 @@ import { RareIntelligenceProvider } from './RareIntelligenceProvider.js';
 import { LocalTransformersServerProvider } from './LocalTransformersServerProvider.js';
 import { MemoryStore } from '../storage/MemoryStore.js';
 import { ToolExecutor } from '../tools/ToolExecutor.js';
+import { createGateway, type ModelGateway, type LocalAdapter } from '../gateway/index.js';
 
 export class ProviderRegistry {
   private offlineEngine: OfflineCognitiveEngine;
@@ -18,6 +19,9 @@ export class ProviderRegistry {
   private preferredProviderId: string = 'local-transformers';
   private lastUsed: { id: string; at: string; usedOfflineFallback: boolean; error?: string } | null = null;
   private lastLoggedProviderId = '';
+  /** Central gateway: the single path to every remote model. */
+  private gateway: ModelGateway;
+  private gatewayLocal: LocalAdapter;
 
   constructor(memoryStore: MemoryStore, toolExecutor: ToolExecutor) {
     this.offlineEngine = new OfflineCognitiveEngine(memoryStore, toolExecutor);
@@ -28,6 +32,21 @@ export class ProviderRegistry {
     // Optional bridge to the companion RARE-INTELLIGENCE engine. Inert unless
     // RARE_INTELLIGENCE_URL is configured AND the engine is reachable.
     this.rareIntelligenceProvider = new RareIntelligenceProvider();
+
+    // Central model gateway. The local adapter delegates back into this registry
+    // so local inference has exactly one code path (no double invocation).
+    const bundle = createGateway();
+    this.gateway = bundle.gateway;
+    this.gatewayLocal = bundle.local;
+    this.gatewayLocal.setDelegate(async (req) => {
+      const prompt = req.messages.filter((m) => m.role === 'user').map((m) => m.content).join('\n');
+      const system = req.messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n');
+      const result = await this.generateLocalOnly(prompt, system || undefined, {
+        temperature: req.temperature,
+        maxTokens: req.maxTokens,
+      });
+      return { text: result.reply };
+    });
 
     // Opt-in: set RARE_AUTOLOAD_LOCAL=1 to download/load the free local model at startup.
     if (process.env.RARE_AUTOLOAD_LOCAL === '1') {
@@ -231,6 +250,14 @@ export class ProviderRegistry {
     context?: string,
     options?: GenerationOptions
   ): Promise<GenerationResult> {
+    // 1. The central gateway is the single path to every remote model. It only
+    //    ever returns a free-eligible model, and it refuses paid ones outright.
+    //    When no remote provider is configured it throws, and we fall through to
+    //    the registry's own local chain below — so local inference still works
+    //    with no credentials at all.
+    const gatewayResult = await this.tryGateway(prompt, context, options);
+    if (gatewayResult) return gatewayResult;
+
     const active = await this.getActiveProvider();
     const preferred = this.preferredProviderId === 'gemini-coprocessor' ? this.geminiProvider
       : this.preferredProviderId === 'local-ollama' ? this.ollamaProvider
@@ -277,6 +304,164 @@ export class ProviderRegistry {
     throw Object.assign(new Error('No online AI provider returned a usable response.'), {
       statusCode: 503,
       code: 'ONLINE_PROVIDER_UNAVAILABLE',
+    });
+  }
+
+  /**
+   * Route one request through the central gateway.
+   *
+   * Returns null when the gateway has nothing free to try (no remote credential
+   * configured, or every free provider is exhausted), so the caller can fall
+   * back to the registry's local chain. A paid-model refusal is re-thrown: that
+   * is a policy decision, not a reason to silently use something else.
+   */
+  private async tryGateway(
+    prompt: string,
+    context?: string,
+    options?: GenerationOptions,
+  ): Promise<GenerationResult | null> {
+    // The gateway exists to reach *remote* models. Local inference is the
+    // registry's own chain below, and running it here as well would attempt the
+    // same local provider twice for one request. So: no configured remote
+    // provider means no gateway call at all.
+    const hasRemote = this.gateway
+      .status()
+      .some((s) => s.provider !== 'local' && s.state !== 'requires_credentials' && s.state !== 'paid_blocked');
+    if (!hasRemote) return null;
+
+    const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [];
+    if (options?.systemPrompt) messages.push({ role: 'system', content: options.systemPrompt });
+    if (context) messages.push({ role: 'system', content: context });
+    for (const turn of options?.conversationHistory ?? []) {
+      messages.push({ role: turn.role, content: turn.content });
+    }
+    messages.push({ role: 'user', content: prompt });
+
+    try {
+      const response = await this.gateway.generate({
+        messages,
+        task: options?.thinkHarder ? 'reasoning' : 'chat',
+        temperature: options?.temperature,
+        maxTokens: options?.maxTokens,
+      });
+      if (!response.text?.trim()) return null;
+      this.lastUsed = {
+        id: response.model,
+        at: new Date().toISOString(),
+        usedOfflineFallback: false,
+      };
+      return {
+        reply: response.text,
+        modelUsed: response.model,
+        providerType: 'openai_compatible',
+        toolCalls: response.toolCalls?.map((tc) => ({ tool: tc.name, arguments: tc.arguments })),
+      };
+    } catch (err: any) {
+      if (err?.name === 'PaidModelRefusedError') throw err;
+      // No free remote provider available — let the local chain handle it.
+      return null;
+    }
+  }
+
+  /**
+   * Streaming generation through the central gateway.
+   *
+   * This is the path the chat SSE handler uses. It streams from whichever
+   * free-eligible model the gateway selects, and reports the model that
+   * actually answered so the UI can show it. When no remote provider is
+   * configured it falls back to a single non-streaming local answer, so the
+   * chat still works offline.
+   */
+  public async *streamOnline(
+    prompt: string,
+    context?: string,
+    options?: GenerationOptions,
+  ): AsyncGenerator<{ delta: string; model?: string; provider?: string; done: boolean }> {
+    const hasRemote = this.gateway
+      .status()
+      .some((s) => s.provider !== 'local' && s.state !== 'requires_credentials' && s.state !== 'paid_blocked');
+
+    if (hasRemote) {
+      const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [];
+      if (options?.systemPrompt) messages.push({ role: 'system', content: options.systemPrompt });
+      if (context) messages.push({ role: 'system', content: context });
+      for (const turn of options?.conversationHistory ?? []) {
+        messages.push({ role: turn.role, content: turn.content });
+      }
+      messages.push({ role: 'user', content: prompt });
+
+      try {
+        let model: string | undefined;
+        let provider: string | undefined;
+        for await (const chunk of this.gateway.stream({
+          messages,
+          task: options?.thinkHarder ? 'reasoning' : 'chat',
+          temperature: options?.temperature,
+          maxTokens: options?.maxTokens,
+        })) {
+          model = chunk.model;
+          provider = chunk.provider;
+          if (chunk.done) {
+            this.lastUsed = { id: chunk.model, at: new Date().toISOString(), usedOfflineFallback: false };
+            yield { delta: '', model, provider, done: true };
+            return;
+          }
+          if (chunk.delta) yield { delta: chunk.delta, model, provider, done: false };
+        }
+        return;
+      } catch (err: any) {
+        if (err?.name === 'PaidModelRefusedError') throw err;
+        // Fall through to the local chain below.
+      }
+    }
+
+    // No remote provider: answer once from the local chain.
+    const result = await this.generateOnline(prompt, context, options);
+    if (result.providerType === 'offline_cognitive' || !result.reply?.trim()) {
+      throw Object.assign(new Error('No online AI provider returned a response.'), { statusCode: 503 });
+    }
+    yield { delta: result.reply.trim(), model: result.modelUsed, provider: 'local', done: false };
+    yield { delta: '', model: result.modelUsed, provider: 'local', done: true };
+  }
+
+  /** The central model gateway (status, health, selection, audit). */
+  public getGateway(): ModelGateway {
+    return this.gateway;
+  }
+
+  /**
+   * Local-only generation, used by the gateway's local adapter.
+   *
+   * Deliberately narrow: it never touches a remote provider, so the gateway can
+   * call it as a last resort without re-entering the gateway itself.
+   *
+   * It also never falls back to the rule-based offline engine. That engine is
+   * not a language model, and letting it answer here would make an "online"
+   * request look successful when no model ran at all — the exact defect this
+   * method exists to avoid. When no real local model is available it throws, and
+   * the caller reports unavailability honestly.
+   */
+  private async generateLocalOnly(
+    prompt: string,
+    context?: string,
+    options?: GenerationOptions,
+  ): Promise<GenerationResult> {
+    const locals: IModelProvider[] = [
+      this.localTransformersProvider,
+      this.ollamaProvider,
+      this.llamacppProvider,
+    ].filter((provider, index, all) => all.indexOf(provider) === index);
+    for (const provider of locals) {
+      try {
+        if (!(await provider.isAvailable())) continue;
+        const result = await provider.generate(prompt, context, options);
+        if (result.reply?.trim()) return result;
+      } catch {
+        // try the next local provider
+      }
+    }
+    throw Object.assign(new Error('No local language model is available.'), {
+      code: 'LOCAL_MODEL_UNAVAILABLE',
     });
   }
 
