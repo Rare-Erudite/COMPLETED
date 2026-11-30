@@ -9,7 +9,8 @@ import { MemoryStore } from '../storage/MemoryStore.js';
 import { ToolExecutor } from '../tools/ToolExecutor.js';
 import { createGateway, type ModelGateway, type LocalAdapter } from '../gateway/index.js';
 import { TaskOrchestrator } from '../gateway/orchestrator.js';
-import { MemoryTaskStatePersistence, type TaskStatePersistence } from '../gateway/taskState.js';
+import { MemoryTaskStatePersistence, DurableTaskStatePersistence, type TaskStatePersistence } from '../gateway/taskState.js';
+import { SupabaseTaskStatePersistence } from '../gateway/supabaseTaskState.js';
 
 export class ProviderRegistry {
   private offlineEngine: OfflineCognitiveEngine;
@@ -58,9 +59,15 @@ export class ProviderRegistry {
       this.localTransformersProvider.preload();
     }
 
-    // Task-aware orchestration. Persistence defaults to in-memory; a durable
-    // backend can be injected with setTaskPersistence() once the DB is wired.
-    this.taskPersistence = new MemoryTaskStatePersistence();
+    // Task-aware orchestration. Checkpoints go to Supabase when it is
+    // configured, so a long-running task survives a backend restart; otherwise
+    // they stay in memory (tests, local dev).
+    const supabase = SupabaseTaskStatePersistence.fromEnv();
+    this.taskPersistence = supabase
+      ? new DurableTaskStatePersistence(supabase, (err) =>
+          console.warn('[TaskState] checkpoint persistence failed:', (err as Error)?.message),
+        )
+      : new MemoryTaskStatePersistence();
     this.orchestrator = new TaskOrchestrator({
       gateway: this.gateway,
       persistence: this.taskPersistence,

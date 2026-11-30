@@ -644,6 +644,11 @@ const PUBLIC_API_PATHS = new Set([
   // `/api/v1/gateway/select` is NOT public: it mutates the preferred provider
   // and re-checks developer authorization inside the route.
   '/api/v1/gateway/status', '/api/v1/gateway/models', '/api/v1/gateway/health',
+  // Specialist rankings and task classification are read-only and expose no
+  // secrets — only model ids, scores and the routing decision. They sit with
+  // the other public gateway reads so the management UI can render before
+  // sign-in. Benchmarking, task resume and task listing stay gated.
+  '/api/v1/gateway/specialists', '/api/v1/gateway/classify',
   // Keep the existing explicit 403 response for this privileged status endpoint.
   '/api/developer/status',
   '/api/user/guest-session', '/api/user/signup', '/api/user/login',

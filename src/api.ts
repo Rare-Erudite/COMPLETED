@@ -335,6 +335,7 @@ const PUBLIC_API_PATHS = new Set([
   // truthful provider state before a session exists. `select` and `test` stay
   // session/developer-gated and are deliberately NOT listed here.
   '/api/v1/gateway/status', '/api/v1/gateway/models', '/api/v1/gateway/health',
+  '/api/v1/gateway/specialists', '/api/v1/gateway/classify',
   '/api/developer/status',
   '/api/user/guest-session', '/api/user/signup', '/api/user/login',
   '/api/user/oauth', '/api/user/send-otp', '/api/user/verify-otp',
