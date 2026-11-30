@@ -271,10 +271,11 @@ export class ModelGateway {
         // though the model "answered". Size the budget per model and task, and
         // retry once with a larger budget if the visible answer came back blank.
         const budgeted = this.budgetedRequest(req, model);
-        let result = await this.withTimeout(adapter.complete(model, budgeted), this.attemptTimeoutMs);
+        const timeout = this.timeoutFor(model);
+        let result = await this.withTimeout(adapter.complete(model, budgeted), timeout);
         if (!result.text?.trim() && profileFor(model).reasoningModel) {
           const retry = this.budgetedRequest(req, model, (budgeted.maxTokens ?? 2048) * 2);
-          result = await this.withTimeout(adapter.complete(model, retry), this.attemptTimeoutMs);
+          result = await this.withTimeout(adapter.complete(model, retry), timeout);
         }
         // A blank visible answer is a failure, never a success.
         if (!result.text?.trim() && !result.toolCalls?.length) {
@@ -418,7 +419,7 @@ export class ModelGateway {
 
       try {
         if (!adapter.stream) {
-          const result = await this.withTimeout(adapter.complete(model, req), this.attemptTimeoutMs);
+          const result = await this.withTimeout(adapter.complete(model, req), this.timeoutFor(model));
           this.tested.add(model.provider);
           this.authFailed.delete(model.provider);
           this.unreachable.delete(model.provider);
@@ -438,7 +439,7 @@ export class ModelGateway {
             buffer.push(d);
             emitted = true;
           }),
-          this.attemptTimeoutMs,
+          this.timeoutFor(model),
         );
         this.tested.add(model.provider);
         this.authFailed.delete(model.provider);
@@ -598,15 +599,21 @@ export class ModelGateway {
 
     const started = Date.now();
     try {
+      // A reasoning model needs headroom for hidden reasoning tokens; a 16-token
+      // cap made GPT-OSS 120B return an empty visible answer and look broken.
+      const probeBudget = profileFor(model).reasoningModel ? 2048 : 64;
       const result = await this.withTimeout(
         adapter.complete(model, {
           messages: [{ role: 'user', content: 'Reply with the single word: ok' }],
-          maxTokens: 16,
+          maxTokens: probeBudget,
           temperature: 0,
         }),
-        30_000,
+        this.timeoutFor(model),
       );
       const latencyMs = Date.now() - started;
+      if (!result.text?.trim()) {
+        return { ok: false, error: 'Provider returned an empty visible response.', latencyMs };
+      }
       this.tested.add(providerId);
       this.authFailed.delete(providerId);
       this.unreachable.delete(providerId);
@@ -635,6 +642,23 @@ export class ModelGateway {
       requested: override ?? req.maxTokens,
     });
     return { ...req, maxTokens: budget };
+  }
+
+  /**
+   * Per-attempt timeout, sized to the model.
+   *
+   * A small chat model answers in well under a second, so a short timeout keeps
+   * a dead id from wasting the request. A large reasoning model (Nemotron 550B,
+   * GPT-OSS 120B) legitimately needs longer — measured live, the 550B models
+   * exceeded 10s on a real architecture prompt. Timing them out at 10s made a
+   * working provider look dead and forced an unnecessary handover.
+   */
+  private timeoutFor(model: ModelDescriptor): number {
+    const profile = profileFor(model);
+    if (profile.reasoningModel) return Math.max(this.attemptTimeoutMs, 45_000);
+    const params = model.parametersB ?? 0;
+    if (params >= 100) return Math.max(this.attemptTimeoutMs, 30_000);
+    return this.attemptTimeoutMs;
   }
 
   private withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {

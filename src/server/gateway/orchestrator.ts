@@ -300,9 +300,15 @@ export class TaskOrchestrator {
   private advance(state: TaskState): void {
     const next = state.stages.find((s) => s.status === 'pending');
     state.currentStage = next?.id ?? null;
-    if (!next) {
+    // The task is complete only when EVERY stage completed. A stage that failed
+    // (and was skipped past) must not let the task report success.
+    const allDone = state.stages.every((s) => s.status === 'completed');
+    if (allDone) {
       state.status = 'completed';
       state.pauseReason = undefined;
+    } else if (!next) {
+      state.status = 'paused';
+      state.pauseReason = 'Some stages did not complete.';
     }
   }
 
