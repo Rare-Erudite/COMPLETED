@@ -335,3 +335,9 @@ async function main() {
 }
 
 main();
+
+// NOTE (memory): the full suite spawns a real server plus several tsx workers.
+// On a 2 GB sandbox the kernel OOM-killer can SIGKILL the server mid-run
+// (exit 137), which surfaces as a bare "fetch failed" and looks like a test
+// failure. Run with a capped heap when memory is tight:
+//   NODE_OPTIONS="--max-old-space-size=320" npm test
