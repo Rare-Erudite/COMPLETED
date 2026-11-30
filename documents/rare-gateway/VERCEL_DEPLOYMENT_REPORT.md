@@ -1,58 +1,51 @@
 # VERCEL_DEPLOYMENT_REPORT
 
-## Project
-
-- Project: `rareproject` (`prj_362nUbmvvjkLYEuGKTuV8agADQzF`)
-- Team: `team_6EF6Dxce6xr00Gc64dDPMHA0`
-- Production domain: `rareproject-pmtuflq0q-mypremierai-2827.vercel.app`
-- Git: `Rare-Erudite/COMPLETED`, default branch `main`
-
 ## What was deployed
 
-The branch `feat/central-model-gateway` was deployed as a **preview** — not
-production. Production settings were not changed and `main` was not merged.
+| Field | Value |
+|---|---|
+| Project | `rareproject` (`prj_362nUbmvvjkLYEuGKTuV8agADQzF`) |
+| Team | `team_6EF6Dxce6xr00Gc64dDPMHA0` |
+| Branch | `feat/central-model-gateway` |
+| Final SHA | `70dfb6d` (+ docs `0e150dd`) |
+| Target | **preview** |
+| Preview URL | https://rareproject-5gs9fmoo5-mypremierai-2827.vercel.app |
 
-| Deployment | Commit | Target | Result |
-|---|---|---|---|
-| `dpl_9YfBJTzonnakocJjKNJ52KkxuAVR` | `6774bc9` | preview | READY |
-| `dpl_DhQQEPcNVGymFJnxSHuTVxmxoetj` | `a006105` | preview | see below |
+## Did production change?
 
-## Live verification on the preview
+**No.** `main` is still at `1c56c6e4db6befe063fd5b9a3f70d89fc9bb1899`, exactly
+as it was before this run. Every deployment in this run was created with
+`gitSource.ref = feat/central-model-gateway`, i.e. a preview build. No production
+environment variable was added, edited or deleted, and no setting was changed.
 
-`GET /api/v1/gateway/status` returned 12 providers with truthful states:
+Production still serves the older code, so the live gateway endpoints behave as
+they did before this run.
+
+## Preview builds
+
+| SHA | Result | Purpose |
+|---|---|---|
+| `6774bc9` | READY | First multi-provider build; real inference proved |
+| `34f5850` | READY | Keep-alive + cooldown |
+| `db59240` | READY | Boot discovery + reports |
+| `aabd275` | READY | Gemini list reordered |
+| `70dfb6d` | **READY** | 10 s attempt timeout — final verified build |
+
+## Live verification on `70dfb6d`
 
 ```
-groq            requires_credentials   models=4  free=True
-cerebras        requires_credentials   models=2  free=True
-cloudflare      requires_credentials   models=2  free=True
-sambanova       requires_credentials   models=2  free=True
-nvidia          requires_credentials   models=2  free=True
-openrouter      requires_credentials   models=3  free=True
-huggingface     connected_untested     models=2  free=True
-ollama-cloud    requires_credentials   models=2  free=True
-gemini          connected_untested     models=7  free=True
-anthropic       paid_blocked           models=1  free=False
-openai          paid_blocked           models=1  free=False
-local           connected_untested     models=1  free=True
+GET  /api/v1/gateway/status                   → 12 providers, truthful states
+POST /api/user/guest-session                  → 200 + rare_session / rare_csrf
+POST /api/v1/chat  "Reply with exactly: RUN1" → reply "RUN1", gemini:gemini-3.6-flash, 3.07s
+POST /api/v1/chat  "Reply with exactly: RUN2" → reply "RUN2", gemini:gemini-3.6-flash, 2.56s
+GET  /api/v1/gateway/audit                    → 1040ms / 1439ms, attempts recorded
 ```
 
-`GET /api/v1/gateway/health` confirmed `gemini` and `huggingface` credentials
-are accepted by their models endpoints.
+## What could not be verified
 
-`POST /api/v1/chat` with a guest session returned a real model answer, proving
-the end-to-end path works in the deployed runtime.
-
-## Defects found by deploying (and fixed)
-
-1. **Retired Gemini model ids.** `gemini-2.5-flash` and `-flash-lite` return
-   404 "no longer available to new users". Fixed in `a006105`: current free
-   models declared newest-first, plus `/models` discovery on a 404.
-2. **Misleading 402.** Hugging Face returned 402 (no credit) but was reported as
-   "refused by policy". Fixed: 402 is now reported as an account credit
-   limitation.
-
-## Not done (deliberately)
-
-- No merge to `main`.
-- No change to production environment variables or domains.
-- No promotion of the preview to production.
+- **Publishing to production** — deliberately not done; the mandate said do not
+  merge to `main` and do not change production settings.
+- **A production environment variable for a new provider** — no provider key was
+  supplied. When one is, it must be added to the Vercel project environment and
+  a new deployment created; adding it to GitHub Actions would not reach the
+  runtime.

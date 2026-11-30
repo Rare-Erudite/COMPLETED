@@ -1,41 +1,40 @@
 # REMAINING_BLOCKERS
 
-Updated after commit `a006105`.
+Updated after the mandate implementation and live verification (final build `70dfb6d`).
 
 ## Closed in this run
 
-- ✅ Branch `feat/central-model-gateway` pushed to `Rare-Erudite/COMPLETED`.
-- ✅ Supabase wired and verified (connection + migrations present).
-- ✅ Deployed to Vercel as a preview and verified live.
-- ✅ Streamed chat now goes through the gateway (was calling Gemini directly).
-- ✅ Retired Gemini model ids self-heal via `/models` discovery.
-- ✅ 402 reported truthfully as an account credit limitation.
-- ✅ Four new adapters (Hugging Face, Cerebras, SambaNova, NVIDIA NIM).
-- ✅ Multi-window quota (per-minute, per-day, tokens, neurons).
-- ✅ Health-first routing, latency tie-break, streaming failover.
-- ✅ Model selection persists across restarts.
-- ✅ Model-management UI rebuilt and backend-connected.
+| # | Blocker | How it closed | Evidence |
+|---|---|---|---|
+| 1 | Egress block on `generativelanguage.googleapis.com` / `api.openai.com` | Environmental; both now answer with real auth responses | provider health probes |
+| 2 | Double local-model invocation | Local bridge delegates into `generateLocalOnly`; gateway skipped when no remote provider is configured | test suite |
+| 3 | Gateway routes unreachable before sign-in | `status`/`models`/`health` moved to the public set; `select`/`test` stay gated | `getapi → 200` before session; `select → 401` |
+| 4 | **Streamed chat bypassed the gateway** | `server.ts` now calls `ProviderRegistry.streamOnline()` → `gateway.stream()` | audit shows gateway attempts on every chat |
+| 5 | **Keep-alive socket race** | `keepAliveTimeout` 65 s, `headersTimeout` 66 s | full suite green (was failing mid-run) |
+| 6 | **Server OOM-killed mid-suite** | Server heap capped at 384 MB in the harness | exit 137 gone |
+| 7 | **30 s wasted per request on a dead model id** | attempt timeout 10 s, 3 attempts, curated list ordered by what answers | 30.8 s → 1.0 s / 1.4 s |
+| 8 | Stale curated Gemini list | `discoverModels()` runs once per process from live `/models` | retired `gemini-2.5-flash` dropped |
+| 9 | Only 8 providers | 12 providers, 22 free-eligible models | catalogue test |
+| 10 | Model selection lost on restart | persisted in `appSettings`, restored at boot | code + tests |
+| 11 | No way to prove a provider works | `POST /api/v1/gateway/test` | endpoint live |
 
-## Still blocked — owner action
+## Still blocked — needs the owner
 
-1. **Provider credentials.** `GROQ_API_KEY` is the single highest-value one: it
-   unlocks the primary GPT-OSS 120B model. Then `CEREBRAS_API_KEY`,
-   `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`, `SAMBANOVA_API_KEY`,
-   `NVIDIA_API_KEY`, `OPENROUTER_API_KEY`, `OLLAMA_API_KEY`.
-   Add in Vercel → Settings → Environment Variables (Production + Preview).
-2. **Hugging Face credit.** The token is valid but the account has no inference
-   credit (402). Either add credit or accept that HF stays unavailable.
-3. **Physical Android testing.** No device in this environment; the APK was not
-   built or signed.
-4. **Production promotion.** Deliberately not done — the mandate said do not
-   merge to `main` and do not change production settings. Promoting the preview
-   is the owner's action.
+| # | Blocker | What is needed |
+|---|---|---|
+| 1 | **No key for the primary model.** Groq, and with it GPT-OSS 120B (`openai/gpt-oss-120b`) and Qwen 3.8 27B, cannot run. | Add `GROQ_API_KEY` to the Vercel project environment (Production + Preview), then redeploy. No code change, no APK rebuild. https://console.groq.com/keys |
+| 2 | **No free allowance on Hugging Face.** The token is valid but the account returns 402 for every declared model. | Add credit to the HF account, or ignore it — the adapter reports the truth and routing skips it. |
+| 3 | **Cerebras, Cloudflare, SambaNova, NVIDIA, OpenRouter, Ollama Cloud unverified live.** | Add the respective key. See `CREDENTIAL_INVENTORY.md`. |
+| 4 | **Production runs the old code.** The mandate forbade merging to `main`. | Decide whether to merge `feat/central-model-gateway` and publish. |
+| 5 | **No Android device.** | Physical-device testing; nothing in this environment can substitute. |
+| 6 | **Vision / tools / JSON mode not exercised against a live model.** | A key that serves a vision+tool model, then a live call. Request shapes are built and unit-tested. |
 
-## Known limitations (not blockers)
+## Known limitation, honestly stated
 
-- The quota ledger is in-memory per process; a cold start can spend one extra
-  window. The vendor's meter remains authoritative.
-- Gemini free-tier prompts may be used by Google to improve its products; this
-  is surfaced in the provider note.
-- `qwen/qwen3.8-27b` availability on the Groq free tier is unverified until a
-  key exists.
+The deployed Gemini free tier is **unstable about which model ids actually serve**.
+Within a single session `gemini-3.6-flash` answered in 0.4–1.3 s while
+`gemini-3.8-flash` was advertised by `/models` but hung. The gateway now handles
+this correctly (10 s cap, then fail over) and the curated order reflects the last
+measurement — but if Google changes availability again, some requests will still
+pay one 10 s attempt before failing over. Supplying any second provider key
+removes that exposure entirely.

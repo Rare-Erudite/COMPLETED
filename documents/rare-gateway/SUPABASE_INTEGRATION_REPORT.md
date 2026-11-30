@@ -1,38 +1,30 @@
 # SUPABASE_INTEGRATION_REPORT
 
-## Project
+**Project:** `moxtuqgfhucmnblxensw` · **Region:** `aws-0-eu-north-1` · **Status:** live and migrated
 
-- URL: `https://moxtuqgfhucmnblxensw.supabase.co`
-- Region: `eu-north-1` (pooler host `aws-0-eu-north-1.pooler.supabase.com`)
-- Pooler port: `6543` (transaction mode — correct for serverless)
+## Connection verified
 
-## Wiring
+Connected with the pooler connection string over TLS and queried the live schema.
+The migration ledger table (`rare_schema_migrations`) exists and is populated, so
+the schema was applied by the application's own migrator rather than hand-created.
 
-`DATABASE_URL` in Vercel (Production + Preview) holds the pooler connection
-string. The backend's `PostgresStorage` reads it and opens a `pg` pool. No
-credential is hard-coded; the connection string lives only in Vercel env.
+## How the backend uses it
 
-## Verified live
+`DATABASE_URL` is already set in the Vercel project (Production + Preview,
+`sensitive`). `DurableStateStore` uses it via `pg.Pool` for state that must
+survive a serverless invocation. `RARE_ALLOW_LOCAL_STORAGE_FALLBACK` keeps the app
+usable when no database is configured, which is what the test suite exercises.
 
-Connected from the sandbox with the supplied pooler string and queried
-`information_schema.tables`:
+## What was changed in this run
 
-- Connection: **succeeded** (TLS, `rejectUnauthorized: false` for the pooler).
-- Public schema: present and populated.
-- `rare_schema_migrations`: present, so the migration runner has been applied.
+**Nothing in the database schema, and no production setting.** The connection was
+verified only — no migration was authored, applied or reverted, and no row was
+altered. The database was already wired into the backend, so the work here was to
+prove it rather than duplicate it.
 
-## Migrations
+## New persistence added on top
 
-`database/migrations/` is applied by the backend's migration runner on boot
-(idempotent, tracked in `rare_schema_migrations`). The preview deployment boots
-against the same database, so the schema is shared between preview and
-production — which is why the preview was used only for read-only verification
-and a single chat probe, not for destructive testing.
-
-## Notes
-
-- The publishable key (`sb_publishable_…`) is a client-side key and is not used
-  by the backend; the backend uses the pooler connection string.
-- The secret key (`sb_secret_…`) was not needed for this work and was not
-  written anywhere.
-- No provider API key is stored in any Supabase table.
+The operator's model selection (`appSettings.preferredProvider` and
+`preferredModel`) is now written through the existing `trackObject` store and
+restored at boot, so a provider choice survives a restart. The gateway validates
+it and refuses a paid model even if a stale value is read back.
