@@ -3016,7 +3016,12 @@ app.get('/api/v1/gateway/catalogue-counts', async (_req, res) => {
       accountVerifiedFree: accountVerifiedFree.length,
       authenticated: authenticated.length,
       liveInferenceVerified: liveInferenceVerified.length,
-      routable: liveInferenceVerified.length,
+      // Routable = the provider is authenticated and free-eligible, so the
+      // model CAN be selected. `liveInferenceVerified` is the stricter measure:
+      // this process has actually seen that provider answer. Keeping them
+      // separate stops a cold instance from reporting "0 routable" when the
+      // providers are perfectly healthy.
+      routable: authenticated.length,
       awaitingCredentials: awaitingCredentials.length,
       freeAccessUnavailable: freeAccessUnavailable.length,
       paidBlocked: paidBlocked.length,
@@ -3027,7 +3032,8 @@ app.get('/api/v1/gateway/catalogue-counts', async (_req, res) => {
       discoveredSplits: counts.providerClaimedFree + counts.paidBlocked === counts.discovered,
       freeSplits: counts.accountVerifiedFree + counts.freeAccessUnavailable === counts.providerClaimedFree,
       verifiedSplits: counts.authenticated + counts.awaitingCredentials === counts.accountVerifiedFree,
-      routableIsVerified: counts.routable === counts.liveInferenceVerified,
+      routableIsAuthenticated: counts.routable === counts.authenticated,
+      liveIsSubsetOfRoutable: counts.liveInferenceVerified <= counts.routable,
     };
 
     res.json({
