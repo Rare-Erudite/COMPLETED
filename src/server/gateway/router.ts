@@ -33,8 +33,29 @@ export const PROVIDER_PRIORITY: ProviderId[] = [
   'openai',
 ];
 
+/**
+ * True when a model may be sent a request at all.
+ *
+ * This is the zero-cost gate, and it must fail closed. Three things have to
+ * hold, and the third was missing until now:
+ *
+ *   1. the model itself is marked free-eligible;
+ *   2. its provider has a free tier at all (OpenAI/Anthropic do not);
+ *   3. the provider's free access is actually usable — a provider whose
+ *      credential authenticates but whose account returns 402 (SambaNova,
+ *      Hugging Face) is NOT free-eligible, however open-weight its models are.
+ *
+ * Without (3) the catalogue counted 42 "free-eligible" models while only 23
+ * could be routed, and the two 402 providers' models were advertised as
+ * available. An open-weight licence does not prove a hosted endpoint is free.
+ */
 export function isFreeEligible(model: ModelDescriptor): boolean {
-  return model.freeEligible && FREE_POLICY[model.provider].freeTier;
+  const policy = FREE_POLICY[model.provider];
+  if (!policy) return false;
+  if (!model.freeEligible) return false;
+  if (!policy.freeTier) return false;
+  if (policy.freeAccessUnavailable) return false;
+  return true;
 }
 
 function capabilitiesForTask(task: GatewayRequest['task']): Capability[] {

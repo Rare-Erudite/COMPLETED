@@ -59,6 +59,8 @@ import { createDispatcher } from './src/server/scheduler/dispatcher.js';
 import { parseSchedule, nextRunAfter, isValidTimeZone } from './src/server/scheduler/cron.js';
 import { ProviderRegistry } from './src/server/providers/ProviderRegistry.js';
 import { specialistRankings } from './src/server/gateway/capability.js';
+import { isFreeEligible } from './src/server/gateway/router.js';
+import { FREE_POLICY } from './src/server/gateway/quota.js';
 import { ALL_CATEGORIES, CATEGORY_LABELS } from './src/server/gateway/taxonomy.js';
 import { runBenchmark } from './src/server/gateway/benchmark.js';
 import { buildRareSystemPrompt } from './src/server/providers/RarePrompt.js';
@@ -2932,10 +2934,28 @@ app.get('/api/v1/gateway/models', async (_req, res) => {
         .filter((s) => s.state === 'connected_tested' || s.state === 'connected_untested')
         .map((s) => s.provider),
     );
+    // Distinct counts, never one inflated number. `freeEligible` on the model
+    // alone is not enough: a provider whose account returns 402 is not free,
+    // so the gate is `isFreeEligible` (model + provider policy), and a model is
+    // only *routable* when its provider can actually serve right now.
+    const freeEligible = catalogue.filter((m) => isFreeEligible(m));
+    const routable = freeEligible.filter((m) => usable.has(m.provider));
+    const paidBlocked = catalogue.filter((m) => !FREE_POLICY[m.provider]?.freeTier);
+    const freeAccessUnavailable = catalogue.filter(
+      (m) => FREE_POLICY[m.provider]?.freeTier && FREE_POLICY[m.provider]?.freeAccessUnavailable,
+    );
     res.json({
       success: true,
       total: catalogue.length,
-      eligible: catalogue.filter((m) => m.freeEligible && usable.has(m.provider)).length,
+      eligible: routable.length,
+      counts: {
+        discovered: catalogue.length,
+        freeEligible: freeEligible.length,
+        routable: routable.length,
+        paidBlocked: paidBlocked.length,
+        freeAccessUnavailable: freeAccessUnavailable.length,
+        awaitingCredentials: freeEligible.filter((m) => !usable.has(m.provider)).length,
+      },
       models: catalogue,
     });
   } catch (err: any) {

@@ -87,10 +87,18 @@ export class OpenAICompatibleBase {
     if (typeof req.temperature === 'number') body.temperature = req.temperature;
     if (typeof req.maxTokens === 'number') body.max_tokens = req.maxTokens;
     if (req.tools?.length) {
-      body.tools = req.tools.map((t) => ({
-        type: 'function',
-        function: { name: t.name, description: t.description, parameters: t.parameters },
-      }));
+      // Accept both the gateway's flat ToolDefinition and the OpenAI wire shape
+      // `{ type: 'function', function: {...} }`. Callers (and the benchmark
+      // harness) legitimately pass either; emitting a nameless function because
+      // the caller used the wire shape produced a real 400 from Groq:
+      // "'tools.0.function.name' : property 'name' is missing".
+      body.tools = req.tools.map((t: any) => {
+        const fn = t?.function ?? t;
+        return {
+          type: 'function',
+          function: { name: fn.name, description: fn.description, parameters: fn.parameters },
+        };
+      });
     }
     if (req.jsonMode) body.response_format = { type: 'json_object' };
     // GPT-OSS / Qwen on Groq accept a reasoning_effort hint.

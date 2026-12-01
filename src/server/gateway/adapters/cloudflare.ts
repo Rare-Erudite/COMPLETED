@@ -22,13 +22,39 @@ const MODELS: ModelDescriptor[] = [
     provider: 'cloudflare',
     vendorModel: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
     displayName: 'Llama 3.3 70B (Cloudflare)',
-    capabilities: ['text', 'streaming'],
+    capabilities: ['text', 'streaming', 'tools'],
     contextWindow: 24000,
     freeEligible: true,
     priority: 0,
     licence: 'open-weight',
     licenceName: 'Llama 3.3 Community',
     parametersB: 70,
+  },
+  {
+    id: 'cloudflare:@cf/qwen/qwen3.8-27b',
+    provider: 'cloudflare',
+    vendorModel: '@cf/qwen/qwen3.8-27b',
+    displayName: 'Qwen 3.8 27B (Cloudflare)',
+    capabilities: ['text', 'streaming', 'tools', 'reasoning', 'vision'],
+    contextWindow: 32768,
+    freeEligible: true,
+    priority: 1,
+    licence: 'open-weight',
+    licenceName: 'Apache-2.0',
+    parametersB: 27,
+  },
+  {
+    id: 'cloudflare:@cf/mistralai/mistral-small-3.1-24b-instruct',
+    provider: 'cloudflare',
+    vendorModel: '@cf/mistralai/mistral-small-3.1-24b-instruct',
+    displayName: 'Mistral Small 3.1 24B (Cloudflare)',
+    capabilities: ['text', 'streaming', 'tools', 'vision'],
+    contextWindow: 128000,
+    freeEligible: true,
+    priority: 2,
+    licence: 'open-weight',
+    licenceName: 'Apache-2.0',
+    parametersB: 24,
   },
   {
     id: 'cloudflare:@cf/qwen/qwen2.5-coder-32b-instruct',
@@ -38,7 +64,7 @@ const MODELS: ModelDescriptor[] = [
     capabilities: ['text'],
     contextWindow: 32768,
     freeEligible: true,
-    priority: 1,
+    priority: 3,
     licence: 'open-weight',
     licenceName: 'Apache-2.0',
     parametersB: 32,
@@ -75,7 +101,21 @@ export class CloudflareAdapter implements ProviderAdapter {
       method: 'POST',
       headers: this.headers(),
       body: JSON.stringify({
-        messages: req.messages.map((m) => ({ role: m.role, content: m.content })),
+        messages: req.messages.map((m) => {
+          // Workers AI accepts the OpenAI multimodal content array. Without
+          // this the model never sees the image and politely asks for one —
+          // which is exactly what happened before this was added.
+          if (m.images?.length) {
+            return {
+              role: m.role,
+              content: [
+                ...(m.content ? [{ type: 'text', text: m.content }] : []),
+                ...m.images.map((url) => ({ type: 'image_url', image_url: { url } })),
+              ],
+            };
+          }
+          return { role: m.role, content: m.content };
+        }),
         ...(typeof req.maxTokens === 'number' ? { max_tokens: req.maxTokens } : {}),
         ...(typeof req.temperature === 'number' ? { temperature: req.temperature } : {}),
       }),
