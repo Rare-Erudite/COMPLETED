@@ -2689,6 +2689,9 @@ app.post('/api/v1/chat', async (req, res) => {
       temperature: requestedTemperature,
       thinkHarder: options?.thinkHarder === true,
       persona: typeof options?.persona === 'string' ? options.persona.slice(0, 40) : undefined,
+      // An explicit model pin is honoured by the gateway, which refuses a paid
+      // or unknown id. Without it the router picks the best free specialist.
+      model: typeof req.body?.model === 'string' ? req.body.model.trim() : undefined,
     } as any);
     if (result.providerType === 'offline_cognitive' || !result.reply?.trim()) {
       return res.status(503).json({ success: false, error: { code: 'ONLINE_PROVIDER_UNAVAILABLE', message: 'No online AI provider returned a response. Configure or restore an online provider and retry.' } });

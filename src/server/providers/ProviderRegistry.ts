@@ -374,6 +374,11 @@ export class ProviderRegistry {
     try {
       const response = await this.gateway.generate({
         messages,
+        // A caller that pins a model must actually get that model. Without
+        // this the pin was silently dropped and every request went to the
+        // preferred provider — so asking for a Cloudflare model returned a
+        // Groq answer while reporting success.
+        ...(options?.model ? { model: options.model } : {}),
         task: options?.thinkHarder ? 'reasoning' : 'chat',
         temperature: options?.temperature,
         maxTokens: options?.maxTokens,
