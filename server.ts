@@ -7452,6 +7452,28 @@ app.get('/api/connectors/summary', async (req, res) => {
   }
 });
 
+// The verified inventory: honest per-status counts and one row per service.
+// The Plugins page reads this instead of any hardcoded "N connected" figure.
+app.get('/api/connectors/inventory', async (req, res) => {
+  try {
+    res.json(await connectorRegistry.inventory(res.locals.rareUserId));
+  } catch (error) {
+    console.error('[Connectors] Inventory read failed:', error);
+    res.status(503).json({ error: { message: 'Connector inventory is unavailable.' } });
+  }
+});
+
+// The OAuth app-registration guide: for every OAuth service, exactly what the
+// owner must register and where. Nothing here is a secret.
+app.get('/api/connectors/oauth-guide', async (_req, res) => {
+  try {
+    res.json({ success: true, services: connectorRegistry.oauthGuide() });
+  } catch (error) {
+    console.error('[Connectors] OAuth guide read failed:', error);
+    res.status(503).json({ error: { message: 'OAuth guide is unavailable.' } });
+  }
+});
+
 app.post('/api/connectors/:id/connect', async (req, res) => {
   const { credentials } = req.body ?? {};
   if (!credentials || typeof credentials !== 'object') {

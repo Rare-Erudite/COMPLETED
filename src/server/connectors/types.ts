@@ -153,6 +153,18 @@ export interface ConnectorDefinition {
     extraAuthParams?: Record<string, string>;
   };
   capabilities: ConnectorActionDef[];
+  /**
+   * How this service is integrated: 'rest-api-key', 'oauth2', 'bot-token',
+   * 'personal-access-token', 'service-account', 'mcp'. Shown in the UI so the
+   * owner knows what they are being asked for.
+   */
+  integrationMethod?: string;
+  /**
+   * Action ids that have actually been exercised against the live service.
+   * An action absent from this list is implemented but NOT live-verified, and
+   * the UI must not present it as tested.
+   */
+  liveTestedOperations?: string[];
   /** Real connection test. Must make a genuine call to the service. */
   test: (ctx: ConnectorContext) => Promise<ConnectorTestResult>;
   /** Real action dispatch. */
@@ -163,6 +175,41 @@ export interface ConnectorDefinition {
   ) => Promise<ConnectorActionResult>;
 }
 
+/**
+ * The honest status of one integration. Every value means exactly what it says,
+ * and the UI renders the value the backend computed — never a static flag.
+ *
+ *   available_in_catalogue          listed, but no adapter is wired yet
+ *   implementation_in_progress      an adapter exists but is not finished
+ *   authentication_required         adapter ready, no credential supplied
+ *   oauth_app_registration_required the server lacks the OAuth client id/secret
+ *   credentials_required            a required credential field is missing
+ *   awaiting_owner_authorisation    OAuth app registered, owner has not consented
+ *   connected                       a real test() succeeded
+ *   connected_untested              credential present, no successful test yet
+ *   functional_verified             connected AND at least one action live-tested
+ *   partially_functional            connected, but some operations are unverified
+ *   permission_denied               the service rejected the credential's scope
+ *   temporarily_unavailable         the service is unreachable right now
+ *   disconnected                    previously connected, now removed
+ *   unsupported                     the service has no usable public API
+ */
+export type ConnectorStatus =
+  | 'available_in_catalogue'
+  | 'implementation_in_progress'
+  | 'authentication_required'
+  | 'oauth_app_registration_required'
+  | 'credentials_required'
+  | 'awaiting_owner_authorisation'
+  | 'connected'
+  | 'connected_untested'
+  | 'functional_verified'
+  | 'partially_functional'
+  | 'permission_denied'
+  | 'temporarily_unavailable'
+  | 'disconnected'
+  | 'unsupported';
+
 /** What the API returns for one connector in the catalogue. */
 export interface ConnectorView {
   id: string;
@@ -171,10 +218,11 @@ export interface ConnectorView {
   description: string;
   docsUrl: string;
   authKind: ConnectorAuthKind;
+  integrationMethod?: string;
   credentialFields: Array<Omit<ConnectorCredentialField, 'secret'> & { secret: boolean }>;
   capabilities: ConnectorActionDef[];
   /** Live state. */
-  status: 'connected' | 'needs_credentials' | 'needs_oauth' | 'error' | 'not_configured';
+  status: ConnectorStatus;
   connected: boolean;
   accountLabel?: string;
   lastTestAt?: string;
@@ -184,4 +232,21 @@ export interface ConnectorView {
   oauthReady?: boolean;
   /** Why it is not connected, when it is not. */
   reason?: string;
+  // --- Verified-inventory fields (mandate Part B.1) -------------------------
+  /** True when a real adapter implementation exists for this service. */
+  hasAdapter: boolean;
+  /** True when the adapter implements authentication. */
+  authImplemented: boolean;
+  /** True when every required credential field is present in the store. */
+  credentialsConfigured: boolean;
+  /** True when the owner has authorised the service (OAuth token or saved key). */
+  ownerAuthorised: boolean;
+  /** Action ids the adapter implements. */
+  operationsImplemented: string[];
+  /** Action ids actually exercised against the live service. */
+  operationsLiveTested: string[];
+  /** Exactly what is missing before this can work. */
+  missing: string[];
+  /** True only when the service is genuinely usable right now. */
+  usable: boolean;
 }
