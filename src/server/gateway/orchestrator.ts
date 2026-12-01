@@ -205,6 +205,24 @@ export class TaskOrchestrator {
 
     const attempts: StageExecution['attempts'] = [];
 
+    // Inject the task-state package (Phase 7).
+    //
+    // Without this a continuing model receives only the current stage's prompt
+    // and has no idea what was already built — in a live run the review stage
+    // answered "no implementation was provided above to review". The package is
+    // prepended as a system message so the incoming model knows the original
+    // request, what is done, what must not be repeated, and the next action.
+    const priorWork = state.stages.some((s) => s.status === 'completed');
+    const stageRequest: Omit<GatewayRequest, 'model'> = priorWork
+      ? {
+          ...req,
+          messages: [
+            { role: 'system', content: renderHandoverPrompt(buildHandoverPackage(state)) },
+            ...req.messages,
+          ],
+        }
+      : req;
+
     for (const candidate of chain) {
       const model = candidate.model;
       const budget = outputBudget(classification, {
@@ -213,7 +231,7 @@ export class TaskOrchestrator {
       });
       try {
         const response = await this.gateway.generate({
-          ...req,
+          ...stageRequest,
           model: model.id,
           maxTokens: budget,
           allowedModels,

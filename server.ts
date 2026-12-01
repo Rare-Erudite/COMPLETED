@@ -652,6 +652,9 @@ const PUBLIC_API_PATHS = new Set([
   // the other public gateway reads so the management UI can render before
   // sign-in. Benchmarking, task resume and task listing stay gated.
   '/api/v1/gateway/specialists', '/api/v1/gateway/classify',
+  // Reconciled catalogue counts: read-only, no secrets, same public tier as the
+  // other gateway reads so the management UI can show honest numbers.
+  '/api/v1/gateway/catalogue-counts',
   // Keep the existing explicit 403 response for this privileged status endpoint.
   '/api/developer/status',
   '/api/user/guest-session', '/api/user/signup', '/api/user/login',
@@ -2961,6 +2964,85 @@ app.get('/api/v1/gateway/models', async (_req, res) => {
         awaitingCredentials: freeEligible.filter((m) => !usable.has(m.provider)).length,
       },
       models: catalogue,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: { message: err.message } });
+  }
+});
+
+// The reconciled catalogue counts (mandate Part A.4).
+//
+// The previous report mixed categories: "45 discovered, 43 free-eligible, 43
+// routable" could not all be true while six models sat behind providers that
+// return 402. This endpoint computes each figure from the live registry and
+// keeps them strictly separate, so the numbers must add up:
+//
+//   discovered = providerClaimedFree + paidBlocked
+//   providerClaimedFree = accountVerifiedFree + freeAccessUnavailable
+//   accountVerifiedFree = authenticated + awaitingCredentials
+//   authenticated = liveInferenceVerified + authenticatedNotYetTested
+//   routable = liveInferenceVerified (a model is only routable when its
+//              provider has actually served a request in this process)
+app.get('/api/v1/gateway/catalogue-counts', async (_req, res) => {
+  try {
+    const gateway = providerRegistry.getGateway();
+    const catalogue = gateway.catalogue();
+    const statuses = gateway.status();
+
+    const stateOf = new Map(statuses.map((s) => [s.provider, s.state]));
+    const lastSuccess = new Map(statuses.map((s) => [s.provider, s.lastSuccessAt]));
+
+    const paidBlocked = catalogue.filter((m) => !FREE_POLICY[m.provider]?.freeTier);
+    const providerClaimedFree = catalogue.filter((m) => FREE_POLICY[m.provider]?.freeTier);
+    const freeAccessUnavailable = providerClaimedFree.filter(
+      (m) => FREE_POLICY[m.provider]?.freeAccessUnavailable,
+    );
+    const accountVerifiedFree = providerClaimedFree.filter(
+      (m) => !FREE_POLICY[m.provider]?.freeAccessUnavailable,
+    );
+    const authenticated = accountVerifiedFree.filter((m) => {
+      const st = stateOf.get(m.provider);
+      return st === 'connected_tested' || st === 'connected_untested';
+    });
+    const liveInferenceVerified = authenticated.filter((m) => Boolean(lastSuccess.get(m.provider)));
+    const awaitingCredentials = accountVerifiedFree.filter((m) => {
+      const st = stateOf.get(m.provider);
+      return st === 'requires_credentials' || st === 'disconnected';
+    });
+
+    const counts = {
+      discovered: catalogue.length,
+      providerClaimedFree: providerClaimedFree.length,
+      accountVerifiedFree: accountVerifiedFree.length,
+      authenticated: authenticated.length,
+      liveInferenceVerified: liveInferenceVerified.length,
+      routable: liveInferenceVerified.length,
+      awaitingCredentials: awaitingCredentials.length,
+      freeAccessUnavailable: freeAccessUnavailable.length,
+      paidBlocked: paidBlocked.length,
+    };
+
+    // Prove the arithmetic rather than asserting it in prose.
+    const checks = {
+      discoveredSplits: counts.providerClaimedFree + counts.paidBlocked === counts.discovered,
+      freeSplits: counts.accountVerifiedFree + counts.freeAccessUnavailable === counts.providerClaimedFree,
+      verifiedSplits: counts.authenticated + counts.awaitingCredentials === counts.accountVerifiedFree,
+      routableIsVerified: counts.routable === counts.liveInferenceVerified,
+    };
+
+    res.json({
+      success: true,
+      counts,
+      checks,
+      consistent: Object.values(checks).every(Boolean),
+      providers: statuses.map((s) => ({
+        provider: s.provider,
+        state: s.state,
+        models: s.models.length,
+        freeTier: s.freeTier,
+        requiresBilling: s.requiresBilling,
+        lastSuccessAt: s.lastSuccessAt ?? null,
+      })),
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: { message: err.message } });
