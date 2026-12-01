@@ -53,9 +53,10 @@ interface ConnectorView {
   description: string;
   docsUrl: string;
   authKind: string;
+  integrationMethod?: string;
   credentialFields: ConnectorField[];
   capabilities: ConnectorAction[];
-  status: 'connected' | 'needs_credentials' | 'needs_oauth' | 'error' | 'not_configured';
+  status: string;
   connected: boolean;
   accountLabel?: string;
   lastTestAt?: string;
@@ -63,6 +64,14 @@ interface ConnectorView {
   lastTestDetail?: string;
   oauthReady?: boolean;
   reason?: string;
+  hasAdapter: boolean;
+  authImplemented: boolean;
+  credentialsConfigured: boolean;
+  ownerAuthorised: boolean;
+  operationsImplemented: string[];
+  operationsLiveTested: string[];
+  missing: string[];
+  usable: boolean;
 }
 
 interface ConnectorSummary {
@@ -71,23 +80,53 @@ interface ConnectorSummary {
   needsOAuth: number;
   needsCredentials: number;
   verifiedTokenConnectors: number;
+  functionalVerified: number;
+  catalogueOnly: number;
 }
 
+interface ConnectorInventory {
+  counts: Record<string, number>;
+  totals: {
+    catalogueEntries: number;
+    withAdapter: number;
+    connected: number;
+    functionalVerified: number;
+    awaitingOwnerAction: number;
+    catalogueOnly: number;
+  };
+}
+
+/**
+ * One badge per honest status. The label is what the backend computed — the UI
+ * never upgrades a status, and there is no "connected" badge for a service
+ * that has not passed a real test.
+ */
 const STATUS_STYLE: Record<string, { label: string; cls: string }> = {
+  functional_verified: { label: 'Verified', cls: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' },
   connected: { label: 'Connected', cls: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' },
-  needs_credentials: { label: 'Needs credentials', cls: 'bg-amber-500/10 text-amber-400 border-amber-500/30' },
-  needs_oauth: { label: 'Needs OAuth', cls: 'bg-sky-500/10 text-sky-400 border-sky-500/30' },
-  error: { label: 'Error', cls: 'bg-rose-500/10 text-rose-400 border-rose-500/30' },
-  not_configured: { label: 'Not configured', cls: 'bg-slate-500/10 text-slate-400 border-slate-500/30' },
+  connected_untested: { label: 'Untested', cls: 'bg-teal-500/10 text-teal-400 border-teal-500/30' },
+  partially_functional: { label: 'Partial', cls: 'bg-amber-500/10 text-amber-400 border-amber-500/30' },
+  permission_denied: { label: 'Permission denied', cls: 'bg-rose-500/10 text-rose-400 border-rose-500/30' },
+  temporarily_unavailable: { label: 'Unavailable', cls: 'bg-orange-500/10 text-orange-400 border-orange-500/30' },
+  awaiting_owner_authorisation: { label: 'Authorise', cls: 'bg-sky-500/10 text-sky-400 border-sky-500/30' },
+  oauth_app_registration_required: { label: 'App registration', cls: 'bg-indigo-500/10 text-indigo-400 border-indigo-500/30' },
+  credentials_required: { label: 'Needs key', cls: 'bg-amber-500/10 text-amber-400 border-amber-500/30' },
+  authentication_required: { label: 'Needs auth', cls: 'bg-amber-500/10 text-amber-400 border-amber-500/30' },
+  implementation_in_progress: { label: 'In progress', cls: 'bg-violet-500/10 text-violet-400 border-violet-500/30' },
+  available_in_catalogue: { label: 'Catalogue only', cls: 'bg-slate-500/10 text-slate-400 border-slate-500/30' },
+  disconnected: { label: 'Disconnected', cls: 'bg-slate-500/10 text-slate-400 border-slate-500/30' },
+  unsupported: { label: 'Unsupported', cls: 'bg-slate-500/10 text-slate-500 border-slate-500/30' },
 };
 
 export function ConnectorsView({ t }: { t: ThemeConfig }) {
   const [connectors, setConnectors] = useState<ConnectorView[]>([]);
   const [summary, setSummary] = useState<ConnectorSummary | null>(null);
+  const [inventory, setInventory] = useState<ConnectorInventory | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('all');
+  const [statusFilter, setStatusFilter] = useState('all');
   const [active, setActive] = useState<ConnectorView | null>(null);
 
   const load = useCallback(async () => {
@@ -115,6 +154,10 @@ export function ConnectorsView({ t }: { t: ThemeConfig }) {
     if (data && Array.isArray(data.connectors)) {
       setConnectors(data.connectors);
       setSummary(data.summary);
+      // The per-status counts come from the backend inventory, never from a
+      // hardcoded figure in this component.
+      const inv = await safeFetch<ConnectorInventory>('/api/connectors/inventory', undefined, undefined, 1, 20000);
+      if (inv) setInventory(inv);
     } else {
       setError('Connector catalogue is unavailable.');
     }
@@ -126,15 +169,17 @@ export function ConnectorsView({ t }: { t: ThemeConfig }) {
   }, [load]);
 
   const categories = ['all', ...Array.from(new Set(connectors.map((c) => c.category)))];
+  const statuses = ['all', ...Array.from(new Set(connectors.map((c) => c.status)))];
   const filtered = connectors.filter((c) => {
     const matchCat = category === 'all' || c.category === category;
+    const matchStatus = statusFilter === 'all' || c.status === statusFilter;
     const q = search.trim().toLowerCase();
     const matchQuery =
       !q ||
       c.name.toLowerCase().includes(q) ||
       c.description.toLowerCase().includes(q) ||
       c.capabilities.some((cap) => cap.name.toLowerCase().includes(q));
-    return matchCat && matchQuery;
+    return matchCat && matchStatus && matchQuery;
   });
 
   return (
@@ -158,9 +203,11 @@ export function ConnectorsView({ t }: { t: ThemeConfig }) {
             <span>
               {loading
                 ? 'Checking…'
-                : summary
-                  ? `${summary.connected} connected · ${summary.total} available`
-                  : 'Unavailable'}
+                : inventory
+                  ? `${inventory.totals.connected} connected · ${inventory.totals.withAdapter} with an adapter · ${inventory.totals.catalogueEntries} listed`
+                  : summary
+                    ? `${summary.connected} connected · ${summary.total} listed`
+                    : 'Unavailable'}
             </span>
           </div>
           <button
@@ -171,6 +218,33 @@ export function ConnectorsView({ t }: { t: ThemeConfig }) {
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           </button>
         </div>
+      </div>
+
+      {/* Honest per-status counts, straight from the backend inventory. */}
+      {inventory && (
+        <div className="flex flex-wrap gap-2 text-[11px] font-mono">
+          {Object.entries(inventory.counts)
+            .sort((a, b) => b[1] - a[1])
+            .map(([status, count]) => {
+              const st = STATUS_STYLE[status] || STATUS_STYLE.available_in_catalogue;
+              return (
+                <button
+                  key={status}
+                  onClick={() => setStatusFilter(statusFilter === status ? 'all' : status)}
+                  className={`px-2.5 py-1 rounded-lg border ${st.cls} ${statusFilter === status ? 'ring-1 ring-white/30' : ''}`}
+                  title={`Filter by ${st.label}`}
+                >
+                  {st.label}: {count}
+                </button>
+              );
+            })}
+        </div>
+      )}
+
+      <div className={`text-[11px] ${t.textDim} leading-relaxed`}>
+        A service is only <span className="text-emerald-400">Connected</span> after a real connection test
+        succeeded. <span className="text-indigo-400">App registration</span> means the server still needs an
+        OAuth client id/secret for that service — those are not connected, and are not counted as integrations.
       </div>
 
       {error && (
@@ -209,7 +283,7 @@ export function ConnectorsView({ t }: { t: ThemeConfig }) {
       {/* Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {filtered.map((item) => {
-          const st = STATUS_STYLE[item.status] || STATUS_STYLE.not_configured;
+          const st = STATUS_STYLE[item.status] || STATUS_STYLE.available_in_catalogue;
           return (
             <button
               key={item.id}
@@ -283,7 +357,7 @@ function ConnectorDetail({
   const [actionArgs, setActionArgs] = useState<Record<string, string>>({});
   const [actionResult, setActionResult] = useState<string | null>(null);
 
-  const st = STATUS_STYLE[connector.status] || STATUS_STYLE.not_configured;
+  const st = STATUS_STYLE[connector.status] || STATUS_STYLE.available_in_catalogue;
 
   const doConnect = async () => {
     setBusy('connect');

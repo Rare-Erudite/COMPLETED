@@ -51,6 +51,7 @@ import { runResearchIncrementTests } from './test_research_increment.js';
 import { runRepoHygieneTests } from './test_repo_hygiene.js';
 import { runBm25Tests } from './test_bm25.js';
 import { runMcpTests } from './test_mcp_client.js';
+import { runConnectorStatusTests } from './test_connector_status.js';
 import { runWebSearchProviderTests } from './test_web_search_providers.js';
 import { runOrchestrationAcceptanceTests } from './test_orchestration_acceptance.js';
 import { runNavigationTests } from './test_navigation.js';
@@ -228,6 +229,7 @@ async function main() {
     console.log();
     await runBm25Tests();
     await runMcpTests();
+    await runConnectorStatusTests();
     await runWebSearchProviderTests();
     await runOrchestrationAcceptanceTests();
     await runNavigationTests();

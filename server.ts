@@ -94,6 +94,7 @@ import { startJob, resumeJob, shouldRunAsJob } from './src/server/orchestration/
 import { ModelCatalogue } from './src/server/intelligence/ModelCatalogue.js';
 import { PluginRegistry } from './src/server/plugins/PluginRegistry.js';
 import { ConnectorRegistry } from './src/server/connectors/ConnectorRegistry.js';
+import { routeConnectorIntent, buildToolRegistry, executeTool } from './src/server/connectors/connectorRouter.js';
 import { AgentRuntime } from './src/server/agents/AgentRuntime.js';
 
 const app = express();
@@ -7471,6 +7472,54 @@ app.get('/api/connectors/oauth-guide', async (_req, res) => {
   } catch (error) {
     console.error('[Connectors] OAuth guide read failed:', error);
     res.status(503).json({ error: { message: 'OAuth guide is unavailable.' } });
+  }
+});
+
+// Natural-language connector routing: "create a task in Todoist for tomorrow"
+// resolves to a connector + action + args, without the user opening Plugins.
+app.post('/api/connectors/route', async (req, res) => {
+  const text = typeof req.body?.text === 'string' ? req.body.text : '';
+  if (!text.trim()) {
+    return res.status(400).json({ error: { message: 'A text request is required.' } });
+  }
+  try {
+    const catalogue = await connectorRegistry.catalogue(res.locals.rareUserId);
+    res.json({ success: true, intent: routeConnectorIntent(text, catalogue) });
+  } catch (error) {
+    console.error('[Connectors] Route failed:', error);
+    res.status(503).json({ error: { message: 'Connector routing is unavailable.' } });
+  }
+});
+
+// The tools a model may request: only actions of connectors that are usable.
+app.get('/api/connectors/tools', async (req, res) => {
+  try {
+    const catalogue = await connectorRegistry.catalogue(res.locals.rareUserId);
+    res.json({ success: true, tools: buildToolRegistry(catalogue) });
+  } catch (error) {
+    console.error('[Connectors] Tool registry failed:', error);
+    res.status(503).json({ error: { message: 'Tool registry is unavailable.' } });
+  }
+});
+
+// Execute a tool a model requested. Mutating actions need confirmed: true.
+app.post('/api/connectors/tools/execute', async (req, res) => {
+  const { tool, args, confirmed } = req.body ?? {};
+  if (typeof tool !== 'string' || !tool) {
+    return res.status(400).json({ error: { message: 'A tool name is required.' } });
+  }
+  try {
+    const result = await executeTool(
+      connectorRegistry,
+      res.locals.rareUserId,
+      tool,
+      (args && typeof args === 'object') ? args : {},
+      { confirmed: confirmed === true },
+    );
+    res.status(result.ok ? 200 : result.requiresConfirmation ? 409 : 400).json(result);
+  } catch (error) {
+    console.error('[Connectors] Tool execution failed:', error);
+    res.status(400).json({ error: { message: 'Tool execution failed.' } });
   }
 });
 
