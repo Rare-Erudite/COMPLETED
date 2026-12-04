@@ -90,6 +90,14 @@ import { ModelCatalogue } from './src/server/intelligence/ModelCatalogue.js';
 import { PluginRegistry } from './src/server/plugins/PluginRegistry.js';
 import { ConnectorRegistry } from './src/server/connectors/ConnectorRegistry.js';
 import { AgentRuntime } from './src/server/agents/AgentRuntime.js';
+import {
+  resolveRequestedModel,
+  readModelPreference,
+  writeModelPreference,
+  validateModelSelection,
+} from './src/server/models/ModelPreference.js';
+import { UNAVAILABLE_PROVIDERS, isProviderUnavailable } from './src/server/gateway/availability.js';
+import { ToolCallGateway } from './src/server/tools/ToolCallGateway.js';
 
 const app = express();
 // Two roots, deliberately distinct: the deployment tree holds the bundle and
@@ -1643,6 +1651,10 @@ app.post('/api/conversations/:id/stream', async (req, res) => {
       thinkHarder: Boolean(req.body?.think_harder),
       systemPrompt: buildRareSystemPrompt(appSettings.assistantName || 'RARE', false),
       conversationHistory: prepared.history,
+      // This user's own model choice, resolved from their stored preference.
+      // A stale preference (retired model / unavailable provider) degrades to
+      // task routing rather than failing the message.
+      requestedModel: (await resolveRequestedModel(persistentStorage!, ownerId, providerRegistry.getGateway().catalogue())).requestedModel,
     };
 
     // Chat is the front door to the whole app. A message that asks RARE to
@@ -1959,7 +1971,7 @@ app.post('/api/conversations/:id/stream', async (req, res) => {
       }
     } catch { /* the reply already streamed; a memory miss must not fail the turn */ }
 
-    send('done', { user_message: userMessage, assistant_message: assistantMessage, reply: assistantMessage, conversationTitle: updated?.title, memoriesStored });
+    send('done', { user_message: userMessage, assistant_message: assistantMessage, reply: assistantMessage, conversationTitle: updated?.title, memoriesStored, model: answeredBy.model ?? null, provider: answeredBy.provider ?? null });
     res.end();
   } catch (error: any) {
     const unavailable = error?.statusCode === 503;
@@ -2679,6 +2691,7 @@ app.post('/api/v1/chat', async (req, res) => {
       temperature: requestedTemperature,
       thinkHarder: options?.thinkHarder === true,
       persona: typeof options?.persona === 'string' ? options.persona.slice(0, 40) : undefined,
+      requestedModel: (await resolveRequestedModel(persistentStorage!, ownerId, providerRegistry.getGateway().catalogue())).requestedModel,
     } as any);
     if (result.providerType === 'offline_cognitive' || !result.reply?.trim()) {
       return res.status(503).json({ success: false, error: { code: 'ONLINE_PROVIDER_UNAVAILABLE', message: 'No online AI provider returned a response. Configure or restore an online provider and retry.' } });
@@ -2974,6 +2987,85 @@ app.post('/api/v1/gateway/test', async (req, res) => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// Per-user model selection.
+//
+// These are the endpoints a normal signed-in user uses. They are deliberately
+// separate from `/api/v1/gateway/select` (which is developer-only and changes
+// the operator's process-wide default). A choice made here is stored against
+// the caller's own account id, is applied to that user's next chat turn, and
+// survives logout/login and a server restart because it lives in Postgres.
+// ---------------------------------------------------------------------------
+
+/** The models this user may choose from, with their current selection. */
+app.get('/api/user/model', async (req, res) => {
+  try {
+    const ownerId = res.locals.rareUserId as string;
+    const gateway = providerRegistry.getGateway();
+    const catalogue = gateway.catalogue();
+    const statuses = gateway.status();
+    const stateByProvider = new Map(statuses.map((s) => [s.provider, s.state]));
+
+    const models = catalogue
+      .filter((m) => !isProviderUnavailable(m.provider))
+      .map((m) => ({
+        id: m.id,
+        provider: m.provider,
+        displayName: m.displayName,
+        capabilities: m.capabilities,
+        contextWindow: m.contextWindow ?? null,
+        freeEligible: m.freeEligible,
+        providerState: stateByProvider.get(m.provider) ?? 'disconnected',
+        selectable: m.freeEligible && (stateByProvider.get(m.provider) === 'connected_tested' || stateByProvider.get(m.provider) === 'connected_untested'),
+      }));
+
+    const pref = await readModelPreference(persistentStorage!, ownerId);
+    // Report whether the stored preference still validates, so the UI can show
+    // "your saved model is no longer available" instead of silently switching.
+    const check = pref.modelId ? validateModelSelection(pref.modelId, catalogue) : { ok: true };
+    res.json({
+      success: true,
+      selected: pref.modelId,
+      selectedValid: check.ok,
+      selectedError: check.ok ? null : (check as any).error,
+      updatedAt: pref.updatedAt || null,
+      models,
+      unavailableProviders: Object.values(UNAVAILABLE_PROVIDERS).map((u) => ({
+        provider: u.provider, code: u.code, reason: u.reason, action: u.action,
+      })),
+    });
+  } catch (err: any) {
+    res.status(503).json({ success: false, error: { message: 'Model preferences are unavailable.' } });
+  }
+});
+
+/** Set this user's model. Refuses paid, unknown and unavailable-provider models. */
+app.post('/api/user/model', async (req, res) => {
+  try {
+    const ownerId = res.locals.rareUserId as string;
+    if (res.locals.rareIsGuest) {
+      return res.status(403).json({ success: false, error: { code: 'ACCOUNT_REQUIRED', message: 'Create an account to save a model preference.' } });
+    }
+    const raw = req.body?.modelId;
+    const modelId = raw === null || raw === '' ? null : (typeof raw === 'string' ? raw.trim() : undefined);
+    if (modelId === undefined) {
+      return res.status(400).json({ success: false, error: { code: 'INVALID_MODEL', message: 'modelId must be a string or null.' } });
+    }
+    const catalogue = providerRegistry.getGateway().catalogue();
+    const result = await writeModelPreference(persistentStorage!, ownerId, modelId, catalogue);
+    if (!result.ok) {
+      return res.status(409).json({ success: false, error: { code: result.code, message: result.error } });
+    }
+    return res.json({
+      success: true,
+      selected: modelId,
+      model: result.model ? { id: result.model.id, provider: result.model.provider, displayName: result.model.displayName } : null,
+    });
+  } catch (err: any) {
+    return res.status(503).json({ success: false, error: { message: 'Model preference could not be saved.' } });
+  }
+});
+
 // Server-side provider selection. Changing the preferred provider never needs an
 // APK rebuild: the phone only ever talks to this backend.
 app.post('/api/v1/gateway/select', async (req, res) => {
@@ -3160,25 +3252,78 @@ app.get('/api/tools', async (req, res) => {
   res.json(toolExecutor.getSpecs());
 });
 
+// Tool execution goes through the ToolCallGateway, which enforces schema
+// validation, per-user authorisation, confirmation for sensitive tools, a hard
+// timeout, one transient retry, and an audit record for every call.
+const toolCallGateway = new ToolCallGateway({
+  getSpec: (name) => (toolExecutor.getSpecs() as any[]).find((s) => s.name === name),
+  execute: (name, args, ctx) => toolExecutor.execute(name as any, args, { isDeveloperAuth: ctx.isDeveloperAuth, ownerId: ctx.ownerId }),
+  recordAudit: async (audit) => {
+    // Persist against the caller's own account so the audit trail is private
+    // and survives a restart. Best-effort: a storage miss never fails the call.
+    try {
+      await persistentStorage!.updateOwnedState<any[]>(audit.ownerId, 'tool_audit', [], (rows) => [audit, ...rows].slice(0, 500));
+    } catch { /* audit persistence is best-effort */ }
+  },
+});
+
+// Tools an ordinary (non-developer) account may run directly. Everything that
+// writes, executes a command, deploys or mutates RARE itself is developer-only.
+// This is the per-user authorisation gate: a normal user cannot reach a system
+// tool even by calling the API directly.
+const ORDINARY_USER_TOOLS = new Set<string>([
+  'READ_FILE',
+  'SEARCH',
+  'RESEARCH',
+  'START_RESEARCH',
+  'MEMORY_RECALL',
+  'MEMORY_STORE',
+  'READ_DOCUMENT',
+  'SEARCH_LIBRARY',
+  'OPEN_URL',
+  'INSPECT_ERROR',
+]);
+
 app.post('/api/tools/execute', async (req, res) => {
-  if (!(await isDeveloperSessionAuthorized(req))) return res.status(403).json({ error: { message: 'Developer authorization required.' } });
-  const { tool, inputs = {} } = req.body;
-
+  const ownerId = res.locals.rareUserId as string;
+  const isDev = await isDeveloperSessionAuthorized(req);
+  const tool = typeof req.body?.tool === 'string' ? req.body.tool : '';
+  const inputs = req.body?.inputs && typeof req.body.inputs === 'object' ? req.body.inputs : {};
   if (!tool) {
-    return res.status(400).json({
-      error: { message: 'tool name is required.' },
-    });
+    return res.status(400).json({ error: { message: 'tool name is required.' } });
   }
-
-  const isAuth = await isDeveloperSessionAuthorized(req);
-
-  const result = await toolExecutor.execute(
-    tool,
-    inputs,
-    { isDeveloperAuth: isAuth }
+  const outcome = await toolCallGateway.call(
+    { tool, arguments: inputs, confirmed: req.body?.confirmed === true },
+    {
+      ownerId,
+      isDeveloper: isDev,
+      // A developer may run any tool; an ordinary account only the safe set.
+      allowedTools: isDev ? undefined : ORDINARY_USER_TOOLS,
+    },
   );
+  const status = outcome.status === 'needs_confirmation' ? 409
+    : outcome.status === 'refused' ? 403
+    : outcome.status === 'failed' ? 422
+    : 200;
+  return res.status(status).json({
+    success: outcome.ok,
+    status: outcome.status,
+    tool: outcome.tool,
+    result: outcome.result,
+    confirmation: outcome.confirmation,
+    error: outcome.error ? { message: outcome.error } : undefined,
+    audit: outcome.audit,
+  });
+});
 
-  return res.json(result);
+// A user's own tool-call audit trail (private to that account).
+app.get('/api/tools/audit', async (req, res) => {
+  try {
+    const rows = await persistentStorage!.getOwnedState<any[]>(res.locals.rareUserId, 'tool_audit', []);
+    res.json({ success: true, count: rows.length, records: rows.slice(0, 100) });
+  } catch {
+    res.status(503).json({ success: false, error: { message: 'Audit storage is unavailable.' } });
+  }
 });
 
 // Real Persistent Memory CRUD Endpoints

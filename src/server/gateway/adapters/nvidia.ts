@@ -11,32 +11,40 @@ import type { ModelDescriptor, ProviderAdapter, ProviderId } from '../types.js';
 
 const BASE_URL = process.env.NVIDIA_BASE_URL?.trim() || 'https://integrate.api.nvidia.com/v1';
 
+/*
+ * Curated model ids, verified against `GET /v1/models` and a real chat
+ * completion on 2026-12-04.
+ *
+ * `meta/llama-3.3-70b-instruct` was removed: the endpoint answered HTTP 410
+ * with "has reached its end of life on 2026-08-26". `qwen/qwen2.5-coder-32b-
+ * instruct` is not in the account's catalogue. Both were replaced by ids that
+ * actually answered (200 + non-empty completion) on this account.
+ */
 const MODELS: ModelDescriptor[] = [
   {
-    id: 'nvidia:meta/llama-3.3-70b-instruct',
+    id: 'nvidia:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
     provider: 'nvidia',
-    vendorModel: 'meta/llama-3.3-70b-instruct',
-    displayName: 'Llama 3.3 70B (NVIDIA NIM)',
-    capabilities: ['text', 'tools', 'streaming'],
+    vendorModel: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
+    displayName: 'Nemotron 3 Nano Omni 30B (NVIDIA NIM)',
+    capabilities: ['text', 'streaming'],
     contextWindow: 131072,
     freeEligible: true,
     priority: 0,
     licence: 'open-weight',
-    licenceName: 'Llama 3.3 Community',
-    parametersB: 70,
+    licenceName: 'NVIDIA Open Model License',
+    parametersB: 30,
   },
   {
-    id: 'nvidia:qwen/qwen2.5-coder-32b-instruct',
+    id: 'nvidia:mistralai/mistral-large-4-1t-a52b',
     provider: 'nvidia',
-    vendorModel: 'qwen/qwen2.5-coder-32b-instruct',
-    displayName: 'Qwen 2.5 Coder 32B (NVIDIA NIM)',
-    capabilities: ['text', 'streaming'],
-    contextWindow: 32768,
+    vendorModel: 'mistralai/mistral-large-4-1t-a52b',
+    displayName: 'Mistral Large 4 (NVIDIA NIM)',
+    capabilities: ['text', 'tools', 'streaming'],
+    contextWindow: 131072,
     freeEligible: true,
     priority: 1,
-    licence: 'open-weight',
-    licenceName: 'Apache-2.0',
-    parametersB: 32,
+    licence: 'proprietary',
+    parametersB: 52,
   },
 ];
 

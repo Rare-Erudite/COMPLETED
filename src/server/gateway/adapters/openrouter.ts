@@ -11,45 +11,43 @@ import type { ModelDescriptor, ProviderAdapter, ProviderId } from '../types.js';
 
 const BASE_URL = process.env.OPENROUTER_BASE_URL?.trim() || 'https://openrouter.ai/api/v1';
 
+/*
+ * Curated `:free` ids, re-verified 2026-12-04 against `GET /api/v1/models`
+ * and a real completion on this account.
+ *
+ *   REMOVED  meta-llama/llama-3.3-70b-instruct:free -> 404 "unavailable for free"
+ *   REMOVED  qwen/qwen-2.5-72b-instruct:free         -> not in the free catalogue
+ *   REMOVED  google/gemma-3-27b-it:free              -> not in the free catalogue
+ *
+ * `nvidia/nemotron-3.5-lightning:free` answered 200 with a real completion.
+ * The Gemma 4 free variant is listed second because it was rate-limited (429)
+ * upstream at probe time; it is still a genuine free model and is retried.
+ */
 const MODELS: ModelDescriptor[] = [
   {
-    id: 'openrouter:meta-llama/llama-3.3-70b-instruct:free',
+    id: 'openrouter:nvidia/nemotron-3.5-lightning:free',
     provider: 'openrouter',
-    vendorModel: 'meta-llama/llama-3.3-70b-instruct:free',
-    displayName: 'Llama 3.3 70B (OpenRouter free)',
-    capabilities: ['text', 'tools', 'streaming'],
+    vendorModel: 'nvidia/nemotron-3.5-lightning:free',
+    displayName: 'Nemotron 3.5 Lightning (OpenRouter free)',
+    capabilities: ['text', 'streaming'],
     contextWindow: 131072,
     freeEligible: true,
     priority: 0,
     licence: 'open-weight',
-    licenceName: 'Llama 3.3 Community',
-    parametersB: 70,
+    licenceName: 'NVIDIA Open Model License',
   },
   {
-    id: 'openrouter:qwen/qwen-2.5-72b-instruct:free',
+    id: 'openrouter:google/gemma-4-31b-it:free',
     provider: 'openrouter',
-    vendorModel: 'qwen/qwen-2.5-72b-instruct:free',
-    displayName: 'Qwen 2.5 72B (OpenRouter free)',
-    capabilities: ['text', 'streaming'],
-    contextWindow: 32768,
-    freeEligible: true,
-    priority: 1,
-    licence: 'open-weight',
-    licenceName: 'Apache-2.0',
-    parametersB: 72,
-  },
-  {
-    id: 'openrouter:google/gemma-3-27b-it:free',
-    provider: 'openrouter',
-    vendorModel: 'google/gemma-3-27b-it:free',
-    displayName: 'Gemma 3 27B (OpenRouter free)',
+    vendorModel: 'google/gemma-4-31b-it:free',
+    displayName: 'Gemma 4 31B (OpenRouter free)',
     capabilities: ['text', 'vision', 'streaming'],
     contextWindow: 131072,
     freeEligible: true,
-    priority: 2,
+    priority: 1,
     licence: 'open-weight',
     licenceName: 'Gemma Terms',
-    parametersB: 27,
+    parametersB: 31,
     vision: true,
   },
 ];

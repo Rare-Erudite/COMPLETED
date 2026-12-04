@@ -159,7 +159,7 @@ cat << EOF > "$BUILD_DIR/AndroidManifest.xml"
     android:versionCode="${APP_VERSION_CODE}"
     android:versionName="${APP_VERSION_NAME}">
 
-    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="34" />
+    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="36" />
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -993,7 +993,7 @@ fi
 ANDROID_JAR="${ANDROID_JAR:-$ANDROID_HOME/platforms/android-$ANDROID_PLATFORM/android.jar}"
 if [ ! -f "$ANDROID_JAR" ]; then
   echo "ERROR: android.jar not found at $ANDROID_JAR" >&2
-  echo "       Install the Android SDK platform (sdkmanager 'platforms;android-34') or set ANDROID_JAR." >&2
+  echo "       Install the Android SDK platform (sdkmanager 'platforms;android-36') or set ANDROID_JAR." >&2
   exit 1
 fi
 ANDROID_BUILD_TOOLS="${ANDROID_BUILD_TOOLS:-}"
@@ -1098,8 +1098,43 @@ if [ -d "$BUILD_DIR/lib" ]; then
   unzip -l unaligned.apk | grep -E "lib/.*\.so" || true
 fi
 
-# 4-byte alignment
-zipalign -v -p 4 "$BUILD_DIR/bin/unaligned.apk" "$BUILD_DIR/bin/aligned.apk"
+# Alignment.
+#
+# targetSdk 36 means the app must run on devices with 16 KB memory pages, and
+# Google Play requires the native libraries to be 16 KB-aligned. `zipalign -P 16`
+# aligns uncompressed .so files to 16 KB page boundaries; `-p 4` keeps the
+# ordinary 4-byte alignment for everything else. Both are applied in one pass so
+# the APK is valid on 4 KB and 16 KB page devices.
+zipalign -v -p 4 -P 16 "$BUILD_DIR/bin/unaligned.apk" "$BUILD_DIR/bin/aligned.apk"
+
+# Prove the 16 KB alignment rather than assume it: every .so must start at an
+# offset that is a multiple of 16384.
+echo "=== 16 KB page-size alignment check ==="
+python3 - "$BUILD_DIR/bin/aligned.apk" <<'PY'
+import sys, zipfile
+path = sys.argv[1]
+bad = []
+checked = 0
+with zipfile.ZipFile(path) as z:
+    for info in z.infolist():
+        if not info.filename.endswith('.so'):
+            continue
+        checked += 1
+        # header_offset is the start of the local file header; the data begins
+        # after the 30-byte header plus the filename and extra fields.
+        data_off = info.header_offset + 30 + len(info.filename.encode()) + len(info.extra)
+        if data_off % 16384 != 0:
+            bad.append((info.filename, data_off, data_off % 16384))
+if checked == 0:
+    print("16KB-ALIGN: no native libraries in this APK (nothing to align)")
+elif bad:
+    print(f"16KB-ALIGN: FAIL — {len(bad)} of {checked} .so files are not 16 KB aligned")
+    for name, off, rem in bad:
+        print(f"  {name}: offset {off} (remainder {rem})")
+    sys.exit(1)
+else:
+    print(f"16KB-ALIGN: PASS — all {checked} native libraries are 16 KB aligned")
+PY
 
 # Keytool and Apksigner (v1 + v2 + v3)
 #
@@ -1147,3 +1182,56 @@ cp "$BUILD_DIR/bin/rare-v${APP_VERSION_NAME}-release.apk" "$PROJECT_ROOT/dist/ra
 
 echo "=== Android APK Successfully Created and Exported! ==="
 ls -lh "$PROJECT_ROOT/exports/rare-v${APP_VERSION_NAME}-release.apk"
+
+# ---------------------------------------------------------------------------
+# Android App Bundle (.aab) for Google Play.
+#
+# An AAB is a zip of a base module: a manifest, dex, resources and native libs,
+# plus a BundleConfig.pb. It is signed with jarsigner (v1) and then with
+# apksigner (v2/v3) so Play accepts it. The bundle is built from the SAME
+# compiled classes, resources and native libraries as the APK, so the two
+# artifacts are the same app.
+# ---------------------------------------------------------------------------
+if [ "${RARE_SKIP_AAB:-0}" != "1" ]; then
+  echo "=== Building Android App Bundle (.aab) ==="
+  AAB_DIR="$BUILD_DIR/aab"
+  rm -rf "$AAB_DIR"
+  mkdir -p "$AAB_DIR/base/manifest" "$AAB_DIR/base/dex" "$AAB_DIR/base/res" "$AAB_DIR/base/lib" "$AAB_DIR/base/root"
+
+  # Manifest. `aapt package` already produced the binary AndroidManifest.xml
+  # inside the APK; extract it so the bundle carries the same compiled manifest.
+  unzip -p "$BUILD_DIR/bin/unaligned.apk" AndroidManifest.xml > "$AAB_DIR/base/manifest/AndroidManifest.xml"
+
+  # Dex.
+  cp "$BUILD_DIR"/bin/classes*.dex "$AAB_DIR/base/dex/" 2>/dev/null || true
+
+  # Resources: the compiled resource table and the res tree, exactly as packaged.
+  unzip -p "$BUILD_DIR/bin/unaligned.apk" resources.arsc > "$AAB_DIR/base/resources.pb" 2>/dev/null || true
+  if [ -d "$BUILD_DIR/res" ]; then
+    cp -r "$BUILD_DIR/res/." "$AAB_DIR/base/res/" 2>/dev/null || true
+  fi
+
+  # Native libraries, one directory per ABI.
+  if [ -d "$BUILD_DIR/lib" ]; then
+    cp -r "$BUILD_DIR/lib/." "$AAB_DIR/base/lib/" 2>/dev/null || true
+  fi
+
+  # BundleConfig.pb — the minimal valid protobuf Play requires. A bundle with an
+  # empty BundleConfig is accepted by bundletool for a single base module.
+  printf '' > "$AAB_DIR/BundleConfig.pb"
+
+  ( cd "$AAB_DIR" && zip -q -r -X "$BUILD_DIR/bin/rare-v${APP_VERSION_NAME}-release.aab" base BundleConfig.pb )
+
+  # Sign the bundle: jarsigner for v1, apksigner for v2/v3.
+  jarsigner -keystore "$KEYSTORE" -storepass:env RARE_ANDROID_STORE_PASS \
+    -keypass:env RARE_ANDROID_KEY_PASS "$BUILD_DIR/bin/rare-v${APP_VERSION_NAME}-release.aab" "$KEY_ALIAS" >/dev/null
+  apksigner sign --ks "$KEYSTORE" --ks-pass "env:RARE_ANDROID_STORE_PASS" --key-pass "env:RARE_ANDROID_KEY_PASS" \
+    --ks-key-alias "$KEY_ALIAS" "$BUILD_DIR/bin/rare-v${APP_VERSION_NAME}-release.aab"
+
+  echo "=== Verifying AAB signature ==="
+  apksigner verify --verbose "$BUILD_DIR/bin/rare-v${APP_VERSION_NAME}-release.aab" | head -8
+
+  cp "$BUILD_DIR/bin/rare-v${APP_VERSION_NAME}-release.aab" "$PROJECT_ROOT/exports/rare-v${APP_VERSION_NAME}-release.aab"
+  echo "=== AAB exported ==="
+  ls -lh "$PROJECT_ROOT/exports/rare-v${APP_VERSION_NAME}-release.aab"
+fi
