@@ -5713,6 +5713,130 @@ const naturalGreeting =
 }
 
 // -----------------------------------------------------------------------------
+// 6b. Per-user model picker
+//
+// Reads and writes /api/user/model, which stores the choice against the signed-in
+// account. The list only contains models the server will actually route to; a
+// paid model or one on an unavailable provider is never offered, and the server
+// refuses it even if the client sends it directly.
+// -----------------------------------------------------------------------------
+function UserModelPicker({ t }: { t: ThemeConfig }) {
+  const [data, setData] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [savedId, setSavedId] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const json = await safeFetch<any>('/api/user/model');
+      if (json) setData(json);
+      else setError('Could not load models.');
+    } catch (err: any) {
+      setError(err?.message || 'Could not load models.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  const choose = async (modelId: string | null) => {
+    setSaving(modelId ?? 'auto');
+    setError(null);
+    try {
+      const json = await safePost<any>('/api/user/model', { modelId });
+      if (!json || json.success === false) {
+        setError(json?.error?.message || 'That model could not be selected.');
+      } else {
+        setSavedId(modelId ?? 'auto');
+        await load();
+        setTimeout(() => setSavedId(null), 2500);
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Selection failed.');
+    } finally {
+      setSaving(null);
+    }
+  };
+
+  const models: any[] = data?.models || [];
+  const selected: string | null = data?.selected ?? null;
+
+  return (
+    <div className={`${t.card} border ${t.cardBorder} rounded-2xl p-6 space-y-4 shadow-lg`}>
+      <div className="flex items-center space-x-3">
+        <div className={`w-10 h-10 rounded-xl ${t.accentBg} flex items-center justify-center text-white shadow-md`}>
+          <Cpu className="w-5 h-5" />
+        </div>
+        <div>
+          <h3 className="text-base font-bold text-white">Your Model</h3>
+          <p className={`text-xs ${t.textMuted}`}>
+            Saved to your account — it changes the model that answers you and survives sign-out and restart.
+          </p>
+        </div>
+      </div>
+
+      {loading ? (
+        <p className={`text-xs ${t.textMuted}`}>Loading available models…</p>
+      ) : (
+        <div className="space-y-2">
+          <button
+            type="button"
+            onClick={() => choose(null)}
+            disabled={saving !== null}
+            className={`w-full text-left p-3 rounded-xl border transition ${selected === null ? 'border-indigo-500/60 bg-indigo-500/10' : `${t.cardSub} ${t.cardBorder} hover:border-indigo-500/40`}`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-semibold text-white">Automatic (recommended)</span>
+              {savedId === 'auto' && <span className="text-[10px] text-emerald-400 font-mono">SAVED</span>}
+            </div>
+            <p className={`text-[11px] ${t.textMuted} mt-0.5`}>RARE picks the best free model for each task.</p>
+          </button>
+
+          {models.map((m) => {
+            const isSelected = selected === m.id;
+            return (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => choose(m.id)}
+                disabled={saving !== null || !m.selectable}
+                className={`w-full text-left p-3 rounded-xl border transition ${isSelected ? 'border-indigo-500/60 bg-indigo-500/10' : `${t.cardSub} ${t.cardBorder} hover:border-indigo-500/40`} ${!m.selectable ? 'opacity-50 cursor-not-allowed' : ''}`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-semibold text-white truncate">{m.displayName}</span>
+                  <span className="text-[10px] font-mono text-slate-400 shrink-0">{m.provider}</span>
+                </div>
+                <div className="flex items-center gap-2 mt-0.5">
+                  <span className={`text-[10px] font-mono ${m.selectable ? 'text-emerald-400' : 'text-amber-400'}`}>
+                    {m.selectable ? 'available' : m.providerState}
+                  </span>
+                  {savedId === m.id && <span className="text-[10px] text-emerald-400 font-mono">SAVED</span>}
+                </div>
+              </button>
+            );
+          })}
+
+          {data?.selected && data?.selectedValid === false && (
+            <p className="text-[11px] text-amber-400">
+              Your saved model is no longer available ({data.selectedError}). Pick another or use Automatic.
+            </p>
+          )}
+          {Array.isArray(data?.unavailableProviders) && data.unavailableProviders.length > 0 && (
+            <p className={`text-[10px] ${t.textMuted}`}>
+              Excluded: {data.unavailableProviders.map((u: any) => `${u.provider} (${u.code})`).join(', ')}
+            </p>
+          )}
+        </div>
+      )}
+      {error && <p className="text-[11px] text-rose-400">{error}</p>}
+    </div>
+  );
+}
+
+// -----------------------------------------------------------------------------
 // 7. Clean Settings Workspace (With Dedicated Developer Space)
 // -----------------------------------------------------------------------------
 function CleanSettingsWorkspaceView({
@@ -5871,6 +5995,11 @@ function CleanSettingsWorkspaceView({
 
   return (
     <div className="max-w-2xl mx-auto space-y-6">
+      {/* 0. PER-USER MODEL SELECTION — this choice is stored against the signed-in
+          account, changes the model that actually answers, and survives logout
+          and restart. It is not a global setting. */}
+      <UserModelPicker t={t} />
+
       {/* 1. RARE CORE INTELLIGENCE MODULE CARD */}
       <div className={`${t.card} border ${t.cardBorder} rounded-2xl p-6 space-y-5 shadow-lg`}>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">

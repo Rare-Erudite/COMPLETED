@@ -15,6 +15,7 @@
 
 import type { Capability, GatewayRequest, ModelDescriptor, ProviderId } from './types.js';
 import { FREE_POLICY } from './quota.js';
+import { isProviderUnavailable, unavailabilityReason } from './availability.js';
 
 /** Declared priority of providers when several can serve the same task. */
 export const PROVIDER_PRIORITY: ProviderId[] = [
@@ -34,6 +35,9 @@ export const PROVIDER_PRIORITY: ProviderId[] = [
 ];
 
 export function isFreeEligible(model: ModelDescriptor): boolean {
+  // A provider that refused this deployment's credentials is never eligible,
+  // regardless of what its catalogue entry claims.
+  if (isProviderUnavailable(model.provider)) return false;
   return model.freeEligible && FREE_POLICY[model.provider].freeTier;
 }
 
@@ -88,6 +92,13 @@ export function planRoute({
   // 1. Explicit model selection. Honoured only when it is free-eligible.
   if (request.model) {
     const exact = catalogue.find((m) => m.id === request.model);
+    if (exact && isProviderUnavailable(exact.provider)) {
+      return {
+        chain: [],
+        reason: `Requested model "${request.model}" is on an unavailable provider \u2014 ${unavailabilityReason(exact.provider)}`,
+        refusedModel: request.model,
+      };
+    }
     if (exact && !isFreeEligible(exact)) {
       return {
         chain: [],

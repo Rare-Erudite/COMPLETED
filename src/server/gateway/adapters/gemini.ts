@@ -30,18 +30,22 @@ const BASE = 'https://generativelanguage.googleapis.com/v1beta';
  * `/models` endpoint, so a retirement degrades to the next model instead of
  * failing the request.
  */
+/*
+ * Re-verified 2026-12-04 against this account's live `/v1beta/models` list:
+ *
+ *   REMOVED  gemini-2.5-flash        -> retired for new users (404)
+ *   REMOVED  gemini-3-flash-preview  -> not in the account's catalogue
+ *   REMOVED  gemini-2.5-flash-lite   -> not in the account's catalogue
+ *
+ * Only ids that appear in the live catalogue are kept here, so the curated
+ * order cannot name a model the account has no access to. `discoverModels()`
+ * still refreshes the list at runtime as a second line of defence.
+ */
 const FREE_MODEL_IDS = [
-  // Measured live on this account: 3.6-flash answers in ~0.7s; the newer
-  // 3.8-flash id is advertised by /models but does not respond, so it is listed
-  // AFTER the working model. Order matters here because a serverless deployment
-  // is a fresh process per request, so an in-memory cooldown cannot carry the
-  // lesson from one request to the next — the curated order has to.
   'gemini-3.6-flash',
   'gemini-3.8-flash',
   'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
-  'gemini-3-flash-preview',
-  'gemini-2.5-flash-lite',
 ];
 
 function descriptor(vendorModel: string, priority: number): ModelDescriptor {

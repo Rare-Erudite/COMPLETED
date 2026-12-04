@@ -400,8 +400,10 @@ export async function runGatewayTests(): Promise<void> {
     console.log('  ✓ streaming fails over to the next free provider');
   }
 
-  // 21. A preferred model is used when the caller does not pin one, and a paid
-  //     preferred model is refused at selection time.
+  // 21. Model choice is per-request, never process-global. A model pinned on the
+  //     request is honoured; a paid model is refused at selection time; and a
+  //     selection made for one request does NOT leak into the next request that
+  //     names no model (the defect this replaced: a global preferredModel).
   {
     const gw = new ModelGateway();
     gw.register(
@@ -413,9 +415,16 @@ export async function runGatewayTests(): Promise<void> {
     gw.register(fakeAdapter({ id: 'openai', models: [model('openai', 'openai:gpt', ['text'], 0, false)] }));
     assert.equal(gw.setPreferredModel('openai:gpt').ok, false, 'a paid model must not be selectable');
     assert.equal(gw.setPreferredModel('groq:b').ok, true);
-    const res = await gw.generate(req());
-    assert.equal(res.model, 'groq:b');
-    console.log('  ✓ a preferred model is honoured and a paid one is refused at selection');
+
+    // A request that pins groq:b is answered by groq:b.
+    const pinned = await gw.generate(req({ model: 'groq:b' }));
+    assert.equal(pinned.model, 'groq:b');
+
+    // A later request that names no model must NOT inherit groq:b from the
+    // process-global preferredModel — it routes by task and lands on groq:a.
+    const unpinned = await gw.generate(req());
+    assert.equal(unpinned.model, 'groq:a', 'model choice must be per-request, not process-global');
+    console.log('  ✓ model choice is per-request; a paid model is refused at selection');
   }
 
   // 22. testProvider proves a single provider with one real request.

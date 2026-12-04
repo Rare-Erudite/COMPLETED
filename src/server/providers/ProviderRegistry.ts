@@ -343,6 +343,9 @@ export class ProviderRegistry {
         task: options?.thinkHarder ? 'reasoning' : 'chat',
         temperature: options?.temperature,
         maxTokens: options?.maxTokens,
+        // The per-user selection, resolved by the caller from that user's own
+        // stored preference. Never the process-global preferredModel.
+        model: options?.requestedModel,
       });
       if (!response.text?.trim()) return null;
       this.lastUsed = {
@@ -398,6 +401,8 @@ export class ProviderRegistry {
           task: options?.thinkHarder ? 'reasoning' : 'chat',
           temperature: options?.temperature,
           maxTokens: options?.maxTokens,
+          // Per-user selection, resolved from that user's stored preference.
+          model: options?.requestedModel,
         })) {
           model = chunk.model;
           provider = chunk.provider;

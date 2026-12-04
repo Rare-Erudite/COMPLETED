@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'rare-signing-audit-*'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -45,3 +46,12 @@ jobs:
             exit 1
           }
           echo "Configured Android certificate SHA-256: $fingerprint"
+          # The published v1.4.2 APK was signed by this exact certificate. If the
+          # configured secret does not match it, an update would be rejected by
+          # Android as a different signer, so fail loudly here instead.
+          expected='9A0AC0ED15D6210B2D91553B85C7C40886925CCB4E4478227BB71B22CCE4883D'
+          if [[ "$fingerprint" != "$expected" ]]; then
+            echo "::error::Configured signing certificate does not match the published RARE release identity ($expected)."
+            exit 1
+          fi
+          echo "Configured signing certificate matches the published RARE release identity."

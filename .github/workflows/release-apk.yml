@@ -87,13 +87,13 @@ jobs:
           set -euo pipefail
           SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
-          "$SDK/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
-          echo "$SDK/build-tools/34.0.0" >> "$GITHUB_PATH"
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          echo "$SDK/build-tools/36.0.0" >> "$GITHUB_PATH"
           echo "$SDK/platform-tools" >> "$GITHUB_PATH"
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
-          echo "ANDROID_COMPILE_SDK=34" >> "$GITHUB_ENV"
-          echo "ANDROID_BUILD_TOOLS=$SDK/build-tools/34.0.0" >> "$GITHUB_ENV"
+          echo "ANDROID_COMPILE_SDK=36" >> "$GITHUB_ENV"
+          echo "ANDROID_BUILD_TOOLS=$SDK/build-tools/36.0.0" >> "$GITHUB_ENV"
 
       - name: Install locked dependencies
         run: npm ci --no-audit --no-fund
@@ -239,23 +239,28 @@ jobs:
         run: |
           set -euo pipefail
           apk="exports/rare-v${VERSION_NAME}-release.apk"
+          aab="exports/rare-v${VERSION_NAME}-release.aab"
           checksum_file="$RUNNER_TEMP/rare-v${VERSION_NAME}-release.apk.sha256"
+          aab_checksum_file="$RUNNER_TEMP/rare-v${VERSION_NAME}-release.aab.sha256"
           sha256sum "$apk" | sed "s#  .*#  rare-v${VERSION_NAME}-release.apk#" > "$checksum_file"
+          sha256sum "$aab" | sed "s#  .*#  rare-v${VERSION_NAME}-release.aab#" > "$aab_checksum_file"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
           RARE $VERSION_NAME final Android release
 
           - Production source: $RELEASE_SHA
           - Package: com.rare.ai.intelligence
           - Backend: https://rareproject.vercel.app
-          - Signing certificate SHA-256: 37be10e99449fbc5f90331965905e8d2ccd31a446301EAFA20620F11BADEE1DF
-          - SHA-256 checksum: see the attached .sha256 file
+          - Signing certificate SHA-256: 9A0AC0ED15D6210B2D91553B85C7C40886925CCB4E4478227BB71B22CCE4883D
+          - SHA-256 checksums: see the attached .sha256 files
 
-          This release uses a replacement signing identity. Existing installs signed by earlier RARE releases cannot update in place. Before uninstalling the old app, sign in and confirm cloud sync or export any data that exists only on that device. Uninstall the old app, then install this APK.
+          Assets: a signed APK for direct distribution and a signed AAB for Google Play.
+          Both are signed by the same verified RARE release identity (RSA-4096), so an
+          existing RARE install updates in place.
           EOF
-          gh release create "$RELEASE_TAG" "$apk" "$checksum_file" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "RARE $VERSION_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
+          gh release create "$RELEASE_TAG" "$apk" "$checksum_file" "$aab" "$aab_checksum_file" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "RARE $VERSION_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
           mkdir -p "$RUNNER_TEMP/release-download-check"
-          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "rare-v${VERSION_NAME}-release.apk" --pattern "rare-v${VERSION_NAME}-release.apk.sha256" --dir "$RUNNER_TEMP/release-download-check"
-          (cd "$RUNNER_TEMP/release-download-check" && sha256sum --check "rare-v${VERSION_NAME}-release.apk.sha256")
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "rare-v${VERSION_NAME}-release.apk" --pattern "rare-v${VERSION_NAME}-release.apk.sha256" --pattern "rare-v${VERSION_NAME}-release.aab" --pattern "rare-v${VERSION_NAME}-release.aab.sha256" --dir "$RUNNER_TEMP/release-download-check"
+          (cd "$RUNNER_TEMP/release-download-check" && sha256sum --check "rare-v${VERSION_NAME}-release.apk.sha256" && sha256sum --check "rare-v${VERSION_NAME}-release.aab.sha256")
           release_id="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json databaseId --jq .databaseId)"
           gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" -X PATCH -F draft=false -F make_latest=true --jq '{draft,html_url}'
           gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,url,assets --jq '{isDraft,url,assets:[.assets[].name]}'

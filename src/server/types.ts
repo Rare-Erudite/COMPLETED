@@ -31,6 +31,13 @@ export interface GenerationOptions {
   thinkHarder?: boolean;
   persona?: string;
   isVoiceCall?: boolean;
+  /**
+   * The model this specific user selected (`provider:model`). Resolved per
+   * request from that user's own stored preference — never a process-global
+   * setting. The gateway refuses it if it is paid or on an unavailable
+   * provider, and reports the model that actually answered.
+   */
+  requestedModel?: string;
 }
 
 export interface ToolCall {

@@ -199,11 +199,11 @@ export class ModelGateway {
       await this.discoverModels();
     }
 
-    // An operator-selected model is the default when the caller did not pin one.
-    const effective: GatewayRequest = {
-      ...req,
-      model: req.model ?? this.preferredModel,
-    };
+    // Model choice is per-request only. There is deliberately no process-global
+    // fallback here: a preference belongs to one user and is resolved from that
+    // user's own stored setting by the caller. A request that names no model is
+    // routed by task, never by whatever another user last selected.
+    const effective: GatewayRequest = { ...req };
 
     const plan = planRoute({
       request: effective,
@@ -364,7 +364,8 @@ export class ModelGateway {
    */
   async *stream(req: GatewayRequest): AsyncGenerator<StreamDelta> {
     const requestId = req.requestId ?? `gw_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-    const effective: GatewayRequest = { ...req, model: req.model ?? this.preferredModel };
+    // Per-request model only; no process-global fallback (see generate()).
+    const effective: GatewayRequest = { ...req };
 
     const plan = planRoute({
       request: effective,

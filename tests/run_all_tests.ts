@@ -65,6 +65,7 @@ import { runSchedulerCapabilityTests } from './test_scheduler_capability.js';
 import { runCompletionPhaseTests } from './test_completion_phase.js';
 import { runNaturalLanguageTests } from './test_natural_language_e2e.js';
 import { runGatewayTests } from './test_gateway.js';
+import { runPerUserModelTests } from './test_per_user_model.js';
 
 function findFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -270,6 +271,8 @@ async function main() {
     await runContentEngineTests();
     console.log();
     await runGatewayTests();
+    console.log();
+    await runPerUserModelTests();
     console.log();
     await runChatPipelineTests();
     await runDeviceActionTests();
