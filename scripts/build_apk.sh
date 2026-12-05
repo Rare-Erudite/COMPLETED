@@ -1211,7 +1211,6 @@ if [ ! -f "$BUNDLETOOL_JAR" ]; then
   curl -fsSL -o "$BUNDLETOOL_JAR" \
     "https://github.com/google/bundletool/releases/download/1.17.2/bundletool-all-1.17.2.jar"
 fi
-
 AAB_DIR="$BUILD_DIR/aab"
 rm -rf "$AAB_DIR"; mkdir -p "$AAB_DIR/base"
 # 1. Compile resources to a flat archive.
@@ -1220,21 +1219,20 @@ rm -rf "$AAB_DIR"; mkdir -p "$AAB_DIR/base"
 "$AAPT2" link --proto-format -o "$AAB_DIR/base-proto.apk" \
   -I "$ANDROID_JAR" --manifest "$BUILD_DIR/AndroidManifest.xml" \
   -R "$AAB_DIR/res.zip" --auto-add-overlay
-# 3. Unpack the proto APK and add dex, assets and native libs.
+# 3. Unpack the proto APK into bundletool's module layout:
+#      manifest/AndroidManifest.xml, resources.pb, res/, dex/, assets/, lib/
 unzip -q "$AAB_DIR/base-proto.apk" -d "$AAB_DIR/base"
-cp "$BUILD_DIR/bin/classes.dex" "$AAB_DIR/base/classes.dex"
+mkdir -p "$AAB_DIR/base/manifest" "$AAB_DIR/base/dex"
+mv "$AAB_DIR/base/AndroidManifest.xml" "$AAB_DIR/base/manifest/AndroidManifest.xml"
+cp "$BUILD_DIR/bin/classes.dex" "$AAB_DIR/base/dex/classes.dex"
 if [ -d "$BUILD_DIR/assets" ]; then cp -r "$BUILD_DIR/assets" "$AAB_DIR/base/assets"; fi
 if [ -d "$BUILD_DIR/lib" ]; then cp -r "$BUILD_DIR/lib" "$AAB_DIR/base/lib"; fi
-# 4. Zip the base module (manifest must be at the archive root).
+# 4. Zip the base module (manifest/ and dex/ at the archive root).
 ( cd "$AAB_DIR/base" && zip -q -r -X "../base.zip" . )
 # 5. Bundle it.
-cat > "$AAB_DIR/bundleconfig.json" <<'JSON'
-{"compression":{"uncompressedGlob":["res/raw/**","assets/**"]},"optimizations":{"splitsConfig":{"splitDimension":[{"value":"ABI","negate":false},{"value":"SCREEN_DENSITY","negate":false}]}}}
-JSON
 java -jar "$BUNDLETOOL_JAR" build-bundle \
   --modules="$AAB_DIR/base.zip" \
-  --output="$BUILD_DIR/bin/rare-v${APP_VERSION_NAME}-release.aab" \
-  --config="$AAB_DIR/bundleconfig.json"
+  --output="$BUILD_DIR/bin/rare-v${APP_VERSION_NAME}-release.aab"
 # 6. Sign the AAB with the same release identity (jarsigner, v1 scheme).
 jarsigner -keystore "$KEYSTORE" -storetype PKCS12 \
   -storepass:env RARE_ANDROID_STORE_PASS -keypass:env RARE_ANDROID_KEY_PASS \
