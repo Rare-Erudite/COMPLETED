@@ -558,6 +558,18 @@ export class ModelGateway {
           this.authFailed.delete(id);
           this.unreachable.delete(id);
         }
+        // Reconcile with the live-verification record. An adapter's healthCheck
+        // only proves the credential is accepted by a metadata endpoint; it
+        // cannot know that a real inference already succeeded in this process.
+        // Without this, /api/v1/gateway/health reported `connected_untested`
+        // for a provider that /api/v1/gateway/status (and the catalogue counts)
+        // correctly reported as `connected_tested` — the same provider showing
+        // two different states on two endpoints. The tested set is the single
+        // source of truth for "a real request succeeded".
+        if (health.state === 'connected_untested' && this.tested.has(id)) {
+          health.state = 'connected_tested';
+          health.detail = `${health.detail} Live inference verified in this process.`;
+        }
         out.push(health);
       } catch (err: any) {
         this.unreachable.add(id);
