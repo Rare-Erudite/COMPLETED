@@ -152,6 +152,15 @@ jobs:
           unzip -p "$apk" assets/www/index.html | grep -Fq 'https://rareproject.vercel.app'
           echo "=== 16 KB alignment ==="
           zipalign -c -P 16 -v 4 "$apk" | tail -3
+          echo "=== Play flavour assertions (AAB must exclude updater + accessibility) ==="
+          aapt2 dump xmltree --file base/manifest/AndroidManifest.xml "$aab" > "$RUNNER_TEMP/aab-manifest.txt" 2>/dev/null || true
+          if grep -q "REQUEST_INSTALL_PACKAGES" "$RUNNER_TEMP/aab-manifest.txt"; then
+            echo "::error::The AAB still declares REQUEST_INSTALL_PACKAGES."; exit 1
+          fi
+          if grep -q "RareAccessibilityService" "$RUNNER_TEMP/aab-manifest.txt"; then
+            echo "::error::The AAB still declares the AccessibilityService."; exit 1
+          fi
+          echo "AAB is the Play flavour (no self-updater, no AccessibilityService)."
           sha256sum "$apk" "$aab"
 
       - name: Retain artifacts

@@ -171,19 +171,20 @@ echo "Native ABIs: $(ls "$BUILD_DIR/lib" | tr '\n' ' ')"
 # listener, overlay and the foreground device service.
 # -----------------------------------------------------------------------------
 TARGET_SDK="${RARE_TARGET_SDK:-36}"
-if [ "${PLAY_BUILD:-0}" = "1" ]; then
-  INSTALL_PACKAGES_PERMISSION=""
-  ACCESSIBILITY_SERVICE_DECL=""
-  echo "=== Flavour: Google Play (no self-updater, no AccessibilityService) ==="
-else
-  INSTALL_PACKAGES_PERMISSION='    <!--
+# set_flavour <0|1> — 1 = Google Play build.
+set_flavour() {
+  if [ "$1" = "1" ]; then
+    INSTALL_PACKAGES_PERMISSION=""
+    ACCESSIBILITY_SERVICE_DECL=""
+  else
+    INSTALL_PACKAGES_PERMISSION='    <!--
       Required for the in-app updater. Without this declaration the
       PackageInstaller session is created but the system refuses to commit it,
       so an in-app update silently fails. It also lets Android show the
       "Install unknown apps" toggle for RARE itself.
     -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />'
-  ACCESSIBILITY_SERVICE_DECL='        <service
+    ACCESSIBILITY_SERVICE_DECL='        <service
             android:name="com.rare.ai.intelligence.RareAccessibilityService"
             android:exported="true"
             android:label="@string/app_name"
@@ -195,10 +196,17 @@ else
                 android:name="android.accessibilityservice"
                 android:resource="@xml/rare_accessibility_service" />
         </service>'
+  fi
+}
+set_flavour "${PLAY_BUILD:-0}"
+if [ "${PLAY_BUILD:-0}" = "1" ]; then
+  echo "=== Flavour: Google Play (no self-updater, no AccessibilityService) ==="
+else
   echo "=== Flavour: direct distribution (self-updater + AccessibilityService) ==="
 fi
 
-cat << EOF > "$BUILD_DIR/AndroidManifest.xml"
+render_manifest() {
+cat << EOF
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.rare.ai.intelligence"
@@ -284,8 +292,8 @@ ${ACCESSIBILITY_SERVICE_DECL}
     </application>
 </manifest>
 EOF
-
-## 6. Native MainActivity with Embedded Local Asset Server & Splash Screen
+}
+render_manifest > "$BUILD_DIR/AndroidManifest.xml"
 cat << 'EOF' > "$BUILD_DIR/src/com/rare/ai/intelligence/MainActivity.java"
 package com.rare.ai.intelligence;
 
@@ -1213,11 +1221,16 @@ if [ ! -f "$BUNDLETOOL_JAR" ]; then
 fi
 AAB_DIR="$BUILD_DIR/aab"
 rm -rf "$AAB_DIR"; mkdir -p "$AAB_DIR/base"
+# The AAB is the Google Play artifact, so it is ALWAYS rendered with the Play
+# flavour regardless of PLAY_BUILD: no self-updater, no AccessibilityService.
+set_flavour 1
+render_manifest > "$AAB_DIR/AndroidManifest.xml"
+echo "=== AAB manifest flavour: Google Play ==="
 # 1. Compile resources to a flat archive.
 "$AAPT2" compile --dir "$BUILD_DIR/res" -o "$AAB_DIR/res.zip"
 # 2. Link into a proto-format APK (manifest + resources.pb + res/).
 "$AAPT2" link --proto-format -o "$AAB_DIR/base-proto.apk" \
-  -I "$ANDROID_JAR" --manifest "$BUILD_DIR/AndroidManifest.xml" \
+  -I "$ANDROID_JAR" --manifest "$AAB_DIR/AndroidManifest.xml" \
   -R "$AAB_DIR/res.zip" --auto-add-overlay
 # 3. Unpack the proto APK into bundletool's module layout:
 #      manifest/AndroidManifest.xml, resources.pb, res/, dex/, assets/, lib/
