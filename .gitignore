@@ -64,3 +64,4 @@ projects/
 
 # Downloaded model weights — never commit large binaries.
 data/models/
+.env*
