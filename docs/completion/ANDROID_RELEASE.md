@@ -1,7 +1,7 @@
 # Android release — verified state
 
-Last updated: 2026-12-05. Everything below is either **VERIFIED** (a command or
-API result in this run), **UNVERIFIED** (not exercised), or **BLOCKED**.
+Last updated: 2026-12-05. Every claim below is **VERIFIED** (a command or API
+result in this run), **UNVERIFIED** (not exercised), or **BLOCKED**.
 
 ## 1. Signing identity — RESOLVED
 
@@ -28,42 +28,58 @@ identity was minted; the local `C550FD65…` keystore is the retired v1.1.x key
 and is not used.
 
 ### Compatibility consequence
-- Installs of v1.4.x (9A0A…) can update in place to the new release.
+- Installs of v1.4.x (9A0A…) update in place to 1.5.1.
 - Installs of v1.1.2–v1.3.0 (37BE…) and v1.1.0/1.1.1 (C550…) **cannot** update
   in place. Android v3 key rotation requires the old private key, which is not
-  available for 37BE/C550, so those users need a clean install. Release notes
-  must say so; no rotation lineage is claimed.
+  available for 37BE/C550, so those users need a clean install. No rotation
+  lineage is claimed.
 
-## 2. Build engineering — IMPLEMENTED, CI-VERIFIED PENDING
+## 2. Release 1.5.1 — VERIFIED
+
+- Source commit: `7095afd643ebf401ae22fb61eb2ff503d4c626dc` (main)
+- Production `/api/health` attests that exact SHA, status `healthy`.
+- CI on that SHA: success. Release workflow run 47581392587: **success**, all
+  steps including both emulator clean installs.
+- Release: https://github.com/Rare-Erudite/COMPLETED/releases/tag/rare-final-v1.5.1
+
+Independently re-verified after download:
+
+| Check | Result |
+|---|---|
+| APK certificate SHA-256 | `9a0ac0ed…4883d` (canonical) |
+| APK signature schemes | v1 ✓, v2 ✓, v3 ✓ |
+| APK package / version | `com.rare.ai.intelligence`, versionCode 261205012, versionName 1.5.1 |
+| APK SDK | minSdk 21, targetSdk 36, compileSdk 36 |
+| APK backend URL | `rareproject.vercel.app` present, zero `localhost` |
+| APK manifest | includes `REQUEST_INSTALL_PACKAGES` + `RareAccessibilityService` (direct distribution) |
+| AAB signature | `jar verified` |
+| AAB manifest | **no** `REQUEST_INSTALL_PACKAGES`, **no** `RareAccessibilityService`; keeps notification listener + wake word |
+| Emulator clean install | API 21 ✓ and API 36 ✓ (CI, KVM-enabled) |
+
+## 3. Build engineering
 
 `scripts/build_apk.sh`:
-- `targetSdkVersion` / compile SDK **36** (minSdk 21 preserved).
+- targetSdk / compileSdk **36**, minSdk 21 preserved.
 - `PLAY_BUILD=1` flavour removes `REQUEST_INSTALL_PACKAGES` and the
-  `RareAccessibilityService` declaration. RARE is general device automation,
-  not an accessibility tool, so the accessibility service is not shipped to
-  Play. The direct-distribution APK keeps both.
-- `zipalign -P 16` plus an ELF `p_align` check on every `.so` (16 KB pages).
-- Signed **AAB** built from the same classes/resources/assets/libs via
-  `aapt2 --proto-format` + `bundletool build-bundle`, signed with `jarsigner`.
-- Backend URL injection with localhost rejection (unchanged, still enforced).
+  `RareAccessibilityService`. The **AAB is always built with this flavour**;
+  the direct-distribution APK keeps both.
+- `zipalign -P 16` plus an ELF `p_align` check on every `.so`.
+- Signed AAB via `aapt2 --proto-format` + `bundletool build-bundle`, signed
+  with `jarsigner` using the same identity.
+- Backend URL injection with localhost rejection.
 
-`.github/workflows/release-apk.yml` and `build-apk-now.yml` install SDK 36 and
-build-tools 36.0.0, verify the canonical certificate, build both artifacts from
-one SHA, and clean-install the APK on API 21 and API 36 with KVM enabled.
-
-## 3. What is NOT verified
+## 4. What is NOT verified
 - **Physical device** (Infinix Smart 8, Android 13): wake word, background mic,
   AccessibilityService taps/typing — **NOT PERFORMED**. No phone is attached.
 - **Google Play submission** — owner-only; see below.
-- **Emulator clean install** — runs in CI on this PR; result recorded in the
-  workflow run, not claimed here in advance.
+- **16 KB runtime** — the APK is 16 KB-aligned and the ELF check runs in CI,
+  but no 16 KB-page device was available to boot the app.
 
-## 4. Owner-only actions
+## 5. Owner-only actions
 1. **Google Play Console** — https://play.google.com/console → your app →
    *Release* → *Production* → *Create new release* → upload
-   `rare-v1.5.0-release.aab`. Requires the Play developer account and the
-   Data safety / content-rating declarations. No payment is required to upload;
-   the one-time $25 registration fee applies only if the account is not yet
-   registered.
+   `rare-v1.5.1-release.aab`. Requires the Play developer account plus the
+   Data safety and content-rating declarations. Uploading is free; the one-time
+   $25 registration fee applies only if the account is not yet registered.
 2. **Accessibility declaration** — do **not** declare RARE as an accessibility
    tool. The Play build omits the service entirely, so no declaration is needed.
