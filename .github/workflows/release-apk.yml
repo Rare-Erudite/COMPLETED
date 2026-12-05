@@ -180,9 +180,8 @@ jobs:
           profile: Nexus 5
           disable-linux-hw-accel: false
           script: |
-            set -euo pipefail
-            apk="exports/rare-v${{ steps.gate.outputs.version_name }}-release.apk"
-            adb install "$apk"
+            set -e
+            adb install -r "exports/rare-v${{ steps.gate.outputs.version_name }}-release.apk"
             adb shell am start -W -n com.rare.ai.intelligence/.MainActivity
             sleep 5
             adb shell pidof com.rare.ai.intelligence
@@ -196,9 +195,8 @@ jobs:
           profile: pixel_6
           disable-linux-hw-accel: false
           script: |
-            set -euo pipefail
-            apk="exports/rare-v${{ steps.gate.outputs.version_name }}-release.apk"
-            adb install "$apk"
+            set -e
+            adb install -r "exports/rare-v${{ steps.gate.outputs.version_name }}-release.apk"
             adb shell am start -W -n com.rare.ai.intelligence/.MainActivity
             sleep 5
             adb shell pidof com.rare.ai.intelligence
