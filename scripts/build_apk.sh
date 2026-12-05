@@ -24,7 +24,7 @@ echo "=== Backend for this APK: $RARE_BACKEND_URL ==="
 # future release uninstallable over the last. Both values are overridable and
 # default to a monotonically increasing value derived from the build date
 # (YYMMDDnn), which is always greater than any previous calendar day.
-APP_VERSION_NAME="${RARE_APP_VERSION_NAME:-1.1.2}"
+APP_VERSION_NAME="${RARE_APP_VERSION_NAME:-1.5.0}"
 if [ -n "$RARE_APP_VERSION_CODE" ]; then
   APP_VERSION_CODE="$RARE_APP_VERSION_CODE"
 else
@@ -152,6 +152,52 @@ VOSK_CLASSPATH="$(ls "$BUILD_DIR"/libs/*.jar | tr '\n' ':' | sed 's/:$//')"
 echo "Vosk/JNA classpath: $VOSK_CLASSPATH"
 echo "Native ABIs: $(ls "$BUILD_DIR/lib" | tr '\n' ' ')"
 
+# -----------------------------------------------------------------------------
+# Distribution flavours.
+#
+#   PLAY_BUILD=0 (default) -> direct-distribution APK: includes the in-app
+#                             updater (REQUEST_INSTALL_PACKAGES) and the
+#                             AccessibilityService device-control layer.
+#   PLAY_BUILD=1           -> Google Play build: the in-app self-updater and the
+#                             AccessibilityService are EXCLUDED. RARE is a
+#                             general device-automation assistant, not an
+#                             accessibility tool, so shipping the accessibility
+#                             service to Play would be a policy violation. The
+#                             Java classes still compile; only the manifest
+#                             declarations are removed, so the service can never
+#                             be bound at runtime in the Play build.
+#
+# Both flavours keep: chat, research, documents, voice, wake word, notification
+# listener, overlay and the foreground device service.
+# -----------------------------------------------------------------------------
+TARGET_SDK="${RARE_TARGET_SDK:-36}"
+if [ "${PLAY_BUILD:-0}" = "1" ]; then
+  INSTALL_PACKAGES_PERMISSION=""
+  ACCESSIBILITY_SERVICE_DECL=""
+  echo "=== Flavour: Google Play (no self-updater, no AccessibilityService) ==="
+else
+  INSTALL_PACKAGES_PERMISSION='    <!--
+      Required for the in-app updater. Without this declaration the
+      PackageInstaller session is created but the system refuses to commit it,
+      so an in-app update silently fails. It also lets Android show the
+      "Install unknown apps" toggle for RARE itself.
+    -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />'
+  ACCESSIBILITY_SERVICE_DECL='        <service
+            android:name="com.rare.ai.intelligence.RareAccessibilityService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/rare_accessibility_service" />
+        </service>'
+  echo "=== Flavour: direct distribution (self-updater + AccessibilityService) ==="
+fi
+
 cat << EOF > "$BUILD_DIR/AndroidManifest.xml"
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
@@ -159,17 +205,11 @@ cat << EOF > "$BUILD_DIR/AndroidManifest.xml"
     android:versionCode="${APP_VERSION_CODE}"
     android:versionName="${APP_VERSION_NAME}">
 
-    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="34" />
+    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="${TARGET_SDK}" />
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <!--
-      Required for the in-app updater. Without this declaration the
-      PackageInstaller session is created but the system refuses to commit it,
-      so an in-app update silently fails. It also lets Android show the
-      "Install unknown apps" toggle for RARE itself.
-    -->
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+${INSTALL_PACKAGES_PERMISSION}
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
@@ -216,18 +256,7 @@ cat << EOF > "$BUILD_DIR/AndroidManifest.xml"
         <!-- Device-control layer: accessibility service, notification listener,
              foreground service. All three are user-enabled from Settings; none
              is granted automatically. -->
-        <service
-            android:name="com.rare.ai.intelligence.RareAccessibilityService"
-            android:exported="true"
-            android:label="@string/app_name"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/rare_accessibility_service" />
-        </service>
+${ACCESSIBILITY_SERVICE_DECL}
 
         <service
             android:name="com.rare.ai.intelligence.RareNotificationListener"
@@ -1098,8 +1127,23 @@ if [ -d "$BUILD_DIR/lib" ]; then
   unzip -l unaligned.apk | grep -E "lib/.*\.so" || true
 fi
 
-# 4-byte alignment
-zipalign -v -p 4 "$BUILD_DIR/bin/unaligned.apk" "$BUILD_DIR/bin/aligned.apk"
+# 16 KB page-size compatibility: -P 16 pads shared libraries to 16 KB
+# boundaries so the APK loads on 16 KB-page devices (Android 15+).
+zipalign -P 16 -f -v 4 "$BUILD_DIR/bin/unaligned.apk" "$BUILD_DIR/bin/aligned.apk"
+
+# Verify every native library is 16 KB-aligned at the ELF segment level too.
+if [ -d "$BUILD_DIR/lib" ]; then
+  echo "=== Native library ELF alignment (must be 0x4000 for 16 KB) ==="
+  bad=0
+  while IFS= read -r so; do
+    align=$(readelf -lW "$so" 2>/dev/null | awk '/LOAD/{print $NF; exit}')
+    echo "  $so -> $align"
+    case "$align" in 0x4000|0x10000) ;; *) bad=1 ;; esac
+  done < <(find "$BUILD_DIR/lib" -name '*.so')
+  if [ "$bad" = "1" ]; then
+    echo "WARNING: at least one .so is not 16 KB-aligned; it will fail on 16 KB-page devices." >&2
+  fi
+fi
 
 # Keytool and Apksigner (v1 + v2 + v3)
 #
@@ -1147,3 +1191,54 @@ cp "$BUILD_DIR/bin/rare-v${APP_VERSION_NAME}-release.apk" "$PROJECT_ROOT/dist/ra
 
 echo "=== Android APK Successfully Created and Exported! ==="
 ls -lh "$PROJECT_ROOT/exports/rare-v${APP_VERSION_NAME}-release.apk"
+
+# -----------------------------------------------------------------------------
+# Android App Bundle (AAB) for Google Play.
+#
+# Built from the SAME compiled classes, resources, assets and native libraries
+# as the APK, so both artifacts originate from one source commit. aapt2 emits a
+# proto-format base module, which bundletool packages into a signed .aab.
+# -----------------------------------------------------------------------------
+echo "=== [9/9] Building signed Android App Bundle (AAB) ==="
+AAPT2="${AAPT2:-$(command -v aapt2 || true)}"
+if [ -z "$AAPT2" ] && [ -x "$ANDROID_BUILD_TOOLS/aapt2" ]; then AAPT2="$ANDROID_BUILD_TOOLS/aapt2"; fi
+if [ -z "$AAPT2" ]; then
+  echo "ERROR: aapt2 is required to build the AAB." >&2
+  exit 1
+fi
+BUNDLETOOL_JAR="${BUNDLETOOL_JAR:-$BUILD_DIR/bundletool.jar}"
+if [ ! -f "$BUNDLETOOL_JAR" ]; then
+  curl -fsSL -o "$BUNDLETOOL_JAR" \
+    "https://github.com/google/bundletool/releases/download/1.17.2/bundletool-all-1.17.2.jar"
+fi
+AAB_DIR="$BUILD_DIR/aab"
+rm -rf "$AAB_DIR"; mkdir -p "$AAB_DIR/base"
+# 1. Compile resources to a flat archive.
+"$AAPT2" compile --dir "$BUILD_DIR/res" -o "$AAB_DIR/res.zip"
+# 2. Link into a proto-format APK (manifest + resources.pb + res/).
+"$AAPT2" link --proto-format -o "$AAB_DIR/base-proto.apk" \
+  -I "$ANDROID_JAR" --manifest "$BUILD_DIR/AndroidManifest.xml" \
+  -R "$AAB_DIR/res.zip" --auto-add-overlay
+# 3. Unpack the proto APK into bundletool's module layout:
+#      manifest/AndroidManifest.xml, resources.pb, res/, dex/, assets/, lib/
+unzip -q "$AAB_DIR/base-proto.apk" -d "$AAB_DIR/base"
+mkdir -p "$AAB_DIR/base/manifest" "$AAB_DIR/base/dex"
+mv "$AAB_DIR/base/AndroidManifest.xml" "$AAB_DIR/base/manifest/AndroidManifest.xml"
+cp "$BUILD_DIR/bin/classes.dex" "$AAB_DIR/base/dex/classes.dex"
+if [ -d "$BUILD_DIR/assets" ]; then cp -r "$BUILD_DIR/assets" "$AAB_DIR/base/assets"; fi
+if [ -d "$BUILD_DIR/lib" ]; then cp -r "$BUILD_DIR/lib" "$AAB_DIR/base/lib"; fi
+# 4. Zip the base module (manifest/ and dex/ at the archive root).
+( cd "$AAB_DIR/base" && zip -q -r -X "../base.zip" . )
+# 5. Bundle it.
+java -jar "$BUNDLETOOL_JAR" build-bundle \
+  --modules="$AAB_DIR/base.zip" \
+  --output="$BUILD_DIR/bin/rare-v${APP_VERSION_NAME}-release.aab"
+# 6. Sign the AAB with the same release identity (jarsigner, v1 scheme).
+jarsigner -keystore "$KEYSTORE" -storetype PKCS12 \
+  -storepass:env RARE_ANDROID_STORE_PASS -keypass:env RARE_ANDROID_KEY_PASS \
+  "$BUILD_DIR/bin/rare-v${APP_VERSION_NAME}-release.aab" "$KEY_ALIAS" >/dev/null
+echo "=== Verifying AAB signature ==="
+jarsigner -verify -verbose:summary "$BUILD_DIR/bin/rare-v${APP_VERSION_NAME}-release.aab" | tail -3
+cp "$BUILD_DIR/bin/rare-v${APP_VERSION_NAME}-release.aab" "$PROJECT_ROOT/exports/rare-v${APP_VERSION_NAME}-release.aab"
+echo "=== Android App Bundle Successfully Created and Exported! ==="
+ls -lh "$PROJECT_ROOT/exports/rare-v${APP_VERSION_NAME}-release.aab"

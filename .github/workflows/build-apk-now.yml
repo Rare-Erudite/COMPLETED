@@ -46,20 +46,20 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Install Android SDK platform 34 and build-tools 34.0.0
+      - name: Install Android SDK platform 36 and build-tools 36.0.0
         run: |
           set -euo pipefail
           SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
-          "$SDK/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
-          echo "$SDK/build-tools/34.0.0" >> "$GITHUB_PATH"
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          echo "$SDK/build-tools/36.0.0" >> "$GITHUB_PATH"
           echo "$SDK/platform-tools" >> "$GITHUB_PATH"
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
-          echo "ANDROID_COMPILE_SDK=34" >> "$GITHUB_ENV"
-          echo "ANDROID_BUILD_TOOLS=$SDK/build-tools/34.0.0" >> "$GITHUB_ENV"
-          "$SDK/build-tools/34.0.0/aapt2" version
-          "$SDK/build-tools/34.0.0/apksigner" --version
+          echo "ANDROID_COMPILE_SDK=36" >> "$GITHUB_ENV"
+          echo "ANDROID_BUILD_TOOLS=$SDK/build-tools/36.0.0" >> "$GITHUB_ENV"
+          "$SDK/build-tools/36.0.0/aapt2" version
+          "$SDK/build-tools/36.0.0/apksigner" --version
 
       - name: Set up Node 20
         uses: actions/setup-node@v4
@@ -144,11 +144,13 @@ jobs:
           } > "$RUNNER_TEMP/report.md"
           cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload the signed APK
+      - name: Upload the signed APK and AAB
         uses: actions/upload-artifact@v4
         with:
           name: rare-apk
-          path: exports/rare-v${{ steps.vars.outputs.version_name }}-release.apk
+          path: |
+            exports/rare-v${{ steps.vars.outputs.version_name }}-release.apk
+            exports/rare-v${{ steps.vars.outputs.version_name }}-release.aab
           if-no-files-found: error
           retention-days: 7
 
@@ -174,10 +176,13 @@ jobs:
         run: |
           set -euo pipefail
           apk="exports/rare-v${VERSION_NAME}-release.apk"
-          test -s "$apk"
+          aab="exports/rare-v${VERSION_NAME}-release.aab"
+          test -s "$apk"; test -s "$aab"
           tag="v${VERSION_NAME}-android"
           checksum_file="$RUNNER_TEMP/rare-v${VERSION_NAME}-release.apk.sha256"
+          aab_checksum="$RUNNER_TEMP/rare-v${VERSION_NAME}-release.aab.sha256"
           sha256sum "$apk" | sed "s#  .*#  rare-v${VERSION_NAME}-release.apk#" > "$checksum_file"
+          sha256sum "$aab" | sed "s#  .*#  rare-v${VERSION_NAME}-release.aab#" > "$aab_checksum"
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
           RARE ${VERSION_NAME} Android release
 
@@ -187,9 +192,9 @@ jobs:
           EOF
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $tag already exists; uploading/replacing assets."
-            gh release upload "$tag" "$apk" "$checksum_file" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$tag" "$apk" "$aab" "$checksum_file" "$aab_checksum" --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$tag" "$apk" "$checksum_file" \
+            gh release create "$tag" "$apk" "$aab" "$checksum_file" "$aab_checksum" \
               --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
               --title "RARE Android ${VERSION_NAME}" --notes-file "$RUNNER_TEMP/release-notes.md"
           fi
