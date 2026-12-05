@@ -35,6 +35,7 @@ const STATE_LABEL: Record<string, string> = {
   quota_exhausted: 'Free quota spent',
   auth_failed: 'Credential rejected',
   paid_blocked: 'Paid · blocked',
+  free_access_unavailable: 'Free access unavailable',
   disconnected: 'Disconnected',
 };
 
@@ -46,6 +47,7 @@ const STATE_TONE: Record<string, string> = {
   quota_exhausted: 'text-orange-400 border-orange-800 bg-orange-950/40',
   auth_failed: 'text-rose-400 border-rose-800 bg-rose-950/40',
   paid_blocked: 'text-slate-500 border-slate-800 bg-slate-950/60',
+  free_access_unavailable: 'text-amber-400 border-amber-800 bg-amber-950/40',
   disconnected: 'text-slate-500 border-slate-800 bg-slate-950/60',
 };
 
@@ -55,6 +57,8 @@ export function ProviderHubView({ onProviderChanged }: ProviderHubViewProps) {
   const [gateway, setGateway] = useState<any[]>([]);
   const [quota, setQuota] = useState<any[]>([]);
   const [models, setModels] = useState<any[]>([]);
+  const [specialists, setSpecialists] = useState<any[]>([]);
+  const [activeCategory, setActiveCategory] = useState<string>('code-generation');
   const [recent, setRecent] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [switching, setSwitching] = useState<string | null>(null);
@@ -66,10 +70,11 @@ export function ProviderHubView({ onProviderChanged }: ProviderHubViewProps) {
     setLoading(true);
     setError(null);
     try {
-      const [provRes, gwRes, modelRes] = await Promise.all([
+      const [provRes, gwRes, modelRes, specRes] = await Promise.all([
         apiFetch('/api/v1/providers/available').then((r) => r.json()).catch(() => ({})),
         apiFetch('/api/v1/gateway/status').then((r) => r.json()).catch(() => ({})),
         apiFetch('/api/v1/gateway/models').then((r) => r.json()).catch(() => ({})),
+        apiFetch('/api/v1/gateway/specialists').then((r) => r.json()).catch(() => ({})),
       ]);
       setProviders(provRes.providers || []);
       setActiveProvider(provRes.activeProvider || '');
@@ -77,6 +82,7 @@ export function ProviderHubView({ onProviderChanged }: ProviderHubViewProps) {
       setQuota(gwRes.quota || []);
       setRecent(gwRes.recent || []);
       setModels(modelRes.models || []);
+      setSpecialists(specRes.categories || []);
     } catch (err: any) {
       setError(err?.message || 'Could not load model management data.');
     } finally {
@@ -300,6 +306,73 @@ export function ProviderHubView({ onProviderChanged }: ProviderHubViewProps) {
           })}
         </div>
       </div>
+
+      {/* Specialist rankings — which model RARE picks for each kind of work */}
+      {specialists.length > 0 && (
+        <div className="border border-slate-800 rounded-xl bg-slate-900/40 p-6 space-y-4">
+          <div className="flex items-center gap-3">
+            <div className="p-2 rounded-lg bg-violet-950 text-violet-400 border border-violet-800">
+              <Gauge className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-white">Specialist rankings</h3>
+              <p className="text-[11px] text-slate-400">
+                Which model RARE considers strongest for each kind of work, and the evidence behind
+                each position. Competence is independent of quota — an exhausted specialist keeps its
+                rank and returns when its allowance resets.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {specialists.map((c) => (
+              <button
+                key={c.category}
+                onClick={() => setActiveCategory(c.category)}
+                className={`text-[10px] px-2 py-1 rounded border ${
+                  activeCategory === c.category
+                    ? 'bg-violet-950 text-violet-300 border-violet-700'
+                    : 'bg-slate-900 text-slate-400 border-slate-800 hover:border-slate-700'
+                }`}
+              >
+                {c.label}
+              </button>
+            ))}
+          </div>
+
+          {(() => {
+            const cat = specialists.find((c) => c.category === activeCategory) || specialists[0];
+            if (!cat) return null;
+            return (
+              <div className="space-y-1.5">
+                {cat.ranked.map((m: any, i: number) => (
+                  <div
+                    key={m.model}
+                    className="flex items-center gap-3 text-[11px] border border-slate-800/70 rounded-lg px-3 py-2 bg-slate-950/40"
+                  >
+                    <span className="w-5 text-slate-500 font-mono">{i + 1}</span>
+                    <span className="flex-1 text-slate-200 font-mono truncate">{m.model}</span>
+                    <span className="text-slate-500">{m.provider}</span>
+                    <span className="w-10 text-right text-slate-300 font-mono">{m.score}</span>
+                    <span
+                      className={`text-[9px] px-1.5 py-0.5 rounded border ${
+                        m.available
+                          ? 'text-emerald-400 border-emerald-900 bg-emerald-950/40'
+                          : 'text-slate-500 border-slate-800 bg-slate-950/60'
+                      }`}
+                    >
+                      {m.available ? 'available' : 'unavailable'}
+                    </span>
+                    <span className="text-[9px] text-slate-500 w-24 text-right">
+                      {m.source} · {m.confidence}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
+        </div>
+      )}
 
       {/* Remote model catalogue */}
       <div className="border border-slate-800 rounded-xl bg-slate-900/40 p-6 space-y-3">

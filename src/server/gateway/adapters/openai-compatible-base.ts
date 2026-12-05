@@ -87,10 +87,18 @@ export class OpenAICompatibleBase {
     if (typeof req.temperature === 'number') body.temperature = req.temperature;
     if (typeof req.maxTokens === 'number') body.max_tokens = req.maxTokens;
     if (req.tools?.length) {
-      body.tools = req.tools.map((t) => ({
-        type: 'function',
-        function: { name: t.name, description: t.description, parameters: t.parameters },
-      }));
+      // Accept both the gateway's flat ToolDefinition and the OpenAI wire shape
+      // `{ type: 'function', function: {...} }`. Callers (and the benchmark
+      // harness) legitimately pass either; emitting a nameless function because
+      // the caller used the wire shape produced a real 400 from Groq:
+      // "'tools.0.function.name' : property 'name' is missing".
+      body.tools = req.tools.map((t: any) => {
+        const fn = t?.function ?? t;
+        return {
+          type: 'function',
+          function: { name: fn.name, description: fn.description, parameters: fn.parameters },
+        };
+      });
     }
     if (req.jsonMode) body.response_format = { type: 'json_object' };
     // GPT-OSS / Qwen on Groq accept a reasoning_effort hint.
@@ -211,6 +219,29 @@ export class OpenAICompatibleBase {
       }
     }
     return { text: full, usage };
+  }
+
+  /**
+   * Fetch the vendor's live model list.
+   *
+   * Returns the raw ids the account can actually call. The adapter decides which
+   * of them to keep (e.g. OpenRouter keeps only `:free`). Returns null when the
+   * endpoint is unavailable, so the curated list stays in place.
+   */
+  async fetchModelIds(): Promise<string[] | null> {
+    const path = this.config.modelsPath ?? '/models';
+    try {
+      const res = await fetch(`${this.config.baseUrl}${path}`, {
+        headers: this.headers(),
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!res.ok) return null;
+      const json: any = await res.json();
+      const rows = Array.isArray(json?.data) ? json.data : Array.isArray(json) ? json : [];
+      return rows.map((m: any) => String(m?.id ?? '')).filter(Boolean);
+    } catch {
+      return null;
+    }
   }
 
   /** Probe `GET /models` — the cheapest way to prove the credential works. */

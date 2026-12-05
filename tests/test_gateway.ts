@@ -444,4 +444,24 @@ export async function runGatewayTests(): Promise<void> {
     assert.equal(plan.chain[0].provider, 'cloudflare');
     console.log('  ✓ an unhealthy provider sinks below a healthy one');
   }
+
+  // 24. health() and status() must agree on a provider that has answered a real
+  //     request. Before this fix, health() returned the adapter's raw
+  //     `connected_untested` while status() returned `connected_tested`, so the
+  //     same provider showed two different states on two endpoints.
+  {
+    const gw = new ModelGateway();
+    gw.register(fakeAdapter({ id: 'groq', models: [model('groq', 'groq:x', ['text'])], reply: 'ok' }));
+    // A real request succeeds, which records the provider as tested.
+    await gw.generate(req());
+    assert.equal(gw.status().find((s) => s.provider === 'groq')!.state, 'connected_tested');
+    const health = await gw.health();
+    const groqHealth = health.find((h) => h.provider === 'groq')!;
+    assert.equal(
+      groqHealth.state,
+      'connected_tested',
+      'health() must report connected_tested once a real request has succeeded',
+    );
+    console.log('  ✓ health() and status() agree on connected_tested after a real request');
+  }
 }

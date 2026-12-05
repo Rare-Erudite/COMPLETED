@@ -41,6 +41,7 @@ export type ConnectionState =
   | 'quota_exhausted'
   | 'auth_failed'
   | 'paid_blocked'
+  | 'free_access_unavailable'
   | 'disconnected';
 
 export type Capability = 'text' | 'reasoning' | 'vision' | 'tools' | 'streaming';
@@ -117,6 +118,15 @@ export interface GatewayRequest {
   reasoningEffort?: 'low' | 'medium' | 'high';
   /** Ask for a JSON object response where the model supports it. */
   jsonMode?: boolean;
+  /**
+   * Restrict failover to these model ids.
+   *
+   * The task orchestrator sets this to the *category* ranking so a coding task
+   * that fails over stays on coding specialists instead of dropping to whatever
+   * the global provider order happens to prefer. When absent, the gateway uses
+   * its normal global chain.
+   */
+  allowedModels?: string[];
 }
 
 export interface Usage {
@@ -212,6 +222,11 @@ export interface ProviderAdapter {
   ): Promise<{ text: string; usage?: Usage }>;
   /** Network reachability + credential validity, as far as it can be known. */
   healthCheck(): Promise<ProviderHealth>;
+  /**
+   * Optional: refresh the model list from the vendor's live `/models` endpoint.
+   * Best-effort; a failure leaves the curated catalogue in place.
+   */
+  discoverModels?(): Promise<void | ModelDescriptor[]>;
 }
 
 /** Thrown by adapters when the vendor rejects the credential. */

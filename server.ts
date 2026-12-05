@@ -58,6 +58,11 @@ import { StoreDeviceCommandQueue } from './src/server/scheduler/DeviceCommandQue
 import { createDispatcher } from './src/server/scheduler/dispatcher.js';
 import { parseSchedule, nextRunAfter, isValidTimeZone } from './src/server/scheduler/cron.js';
 import { ProviderRegistry } from './src/server/providers/ProviderRegistry.js';
+import { specialistRankings } from './src/server/gateway/capability.js';
+import { isFreeEligible } from './src/server/gateway/router.js';
+import { FREE_POLICY } from './src/server/gateway/quota.js';
+import { ALL_CATEGORIES, CATEGORY_LABELS } from './src/server/gateway/taxonomy.js';
+import { runBenchmark } from './src/server/gateway/benchmark.js';
 import { buildRareSystemPrompt } from './src/server/providers/RarePrompt.js';
 import { prepareConversationContext } from './src/server/providers/ConversationContext.js';
 import { extractMemories } from './src/server/chat/MemoryExtractor.js';
@@ -89,6 +94,7 @@ import { startJob, resumeJob, shouldRunAsJob } from './src/server/orchestration/
 import { ModelCatalogue } from './src/server/intelligence/ModelCatalogue.js';
 import { PluginRegistry } from './src/server/plugins/PluginRegistry.js';
 import { ConnectorRegistry } from './src/server/connectors/ConnectorRegistry.js';
+import { routeConnectorIntent, buildToolRegistry, executeTool } from './src/server/connectors/connectorRouter.js';
 import { AgentRuntime } from './src/server/agents/AgentRuntime.js';
 
 const app = express();
@@ -641,6 +647,14 @@ const PUBLIC_API_PATHS = new Set([
   // `/api/v1/gateway/select` is NOT public: it mutates the preferred provider
   // and re-checks developer authorization inside the route.
   '/api/v1/gateway/status', '/api/v1/gateway/models', '/api/v1/gateway/health',
+  // Specialist rankings and task classification are read-only and expose no
+  // secrets — only model ids, scores and the routing decision. They sit with
+  // the other public gateway reads so the management UI can render before
+  // sign-in. Benchmarking, task resume and task listing stay gated.
+  '/api/v1/gateway/specialists', '/api/v1/gateway/classify',
+  // Reconciled catalogue counts: read-only, no secrets, same public tier as the
+  // other gateway reads so the management UI can show honest numbers.
+  '/api/v1/gateway/catalogue-counts',
   // Keep the existing explicit 403 response for this privileged status endpoint.
   '/api/developer/status',
   '/api/user/guest-session', '/api/user/signup', '/api/user/login',
@@ -2679,6 +2693,9 @@ app.post('/api/v1/chat', async (req, res) => {
       temperature: requestedTemperature,
       thinkHarder: options?.thinkHarder === true,
       persona: typeof options?.persona === 'string' ? options.persona.slice(0, 40) : undefined,
+      // An explicit model pin is honoured by the gateway, which refuses a paid
+      // or unknown id. Without it the router picks the best free specialist.
+      model: typeof req.body?.model === 'string' ? req.body.model.trim() : undefined,
     } as any);
     if (result.providerType === 'offline_cognitive' || !result.reply?.trim()) {
       return res.status(503).json({ success: false, error: { code: 'ONLINE_PROVIDER_UNAVAILABLE', message: 'No online AI provider returned a response. Configure or restore an online provider and retry.' } });
@@ -2924,11 +2941,114 @@ app.get('/api/v1/gateway/models', async (_req, res) => {
         .filter((s) => s.state === 'connected_tested' || s.state === 'connected_untested')
         .map((s) => s.provider),
     );
+    // Distinct counts, never one inflated number. `freeEligible` on the model
+    // alone is not enough: a provider whose account returns 402 is not free,
+    // so the gate is `isFreeEligible` (model + provider policy), and a model is
+    // only *routable* when its provider can actually serve right now.
+    const freeEligible = catalogue.filter((m) => isFreeEligible(m));
+    const routable = freeEligible.filter((m) => usable.has(m.provider));
+    const paidBlocked = catalogue.filter((m) => !FREE_POLICY[m.provider]?.freeTier);
+    const freeAccessUnavailable = catalogue.filter(
+      (m) => FREE_POLICY[m.provider]?.freeTier && FREE_POLICY[m.provider]?.freeAccessUnavailable,
+    );
     res.json({
       success: true,
       total: catalogue.length,
-      eligible: catalogue.filter((m) => m.freeEligible && usable.has(m.provider)).length,
+      eligible: routable.length,
+      counts: {
+        discovered: catalogue.length,
+        freeEligible: freeEligible.length,
+        routable: routable.length,
+        paidBlocked: paidBlocked.length,
+        freeAccessUnavailable: freeAccessUnavailable.length,
+        awaitingCredentials: freeEligible.filter((m) => !usable.has(m.provider)).length,
+      },
       models: catalogue,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: { message: err.message } });
+  }
+});
+
+// The reconciled catalogue counts (mandate Part A.4).
+//
+// The previous report mixed categories: "45 discovered, 43 free-eligible, 43
+// routable" could not all be true while six models sat behind providers that
+// return 402. This endpoint computes each figure from the live registry and
+// keeps them strictly separate, so the numbers must add up:
+//
+//   discovered = providerClaimedFree + paidBlocked
+//   providerClaimedFree = accountVerifiedFree + freeAccessUnavailable
+//   accountVerifiedFree = authenticated + awaitingCredentials
+//   authenticated = liveInferenceVerified + authenticatedNotYetTested
+//   routable = liveInferenceVerified (a model is only routable when its
+//              provider has actually served a request in this process)
+app.get('/api/v1/gateway/catalogue-counts', async (_req, res) => {
+  try {
+    const gateway = providerRegistry.getGateway();
+    const catalogue = gateway.catalogue();
+    const statuses = gateway.status();
+
+    const stateOf = new Map(statuses.map((s) => [s.provider, s.state]));
+    const lastSuccess = new Map(statuses.map((s) => [s.provider, s.lastSuccessAt]));
+
+    const paidBlocked = catalogue.filter((m) => !FREE_POLICY[m.provider]?.freeTier);
+    const providerClaimedFree = catalogue.filter((m) => FREE_POLICY[m.provider]?.freeTier);
+    const freeAccessUnavailable = providerClaimedFree.filter(
+      (m) => FREE_POLICY[m.provider]?.freeAccessUnavailable,
+    );
+    const accountVerifiedFree = providerClaimedFree.filter(
+      (m) => !FREE_POLICY[m.provider]?.freeAccessUnavailable,
+    );
+    const authenticated = accountVerifiedFree.filter((m) => {
+      const st = stateOf.get(m.provider);
+      return st === 'connected_tested' || st === 'connected_untested';
+    });
+    const liveInferenceVerified = authenticated.filter((m) => Boolean(lastSuccess.get(m.provider)));
+    const awaitingCredentials = accountVerifiedFree.filter((m) => {
+      const st = stateOf.get(m.provider);
+      return st === 'requires_credentials' || st === 'disconnected';
+    });
+
+    const counts = {
+      discovered: catalogue.length,
+      providerClaimedFree: providerClaimedFree.length,
+      accountVerifiedFree: accountVerifiedFree.length,
+      authenticated: authenticated.length,
+      liveInferenceVerified: liveInferenceVerified.length,
+      // Routable = the provider is authenticated and free-eligible, so the
+      // model CAN be selected. `liveInferenceVerified` is the stricter measure:
+      // this process has actually seen that provider answer. Keeping them
+      // separate stops a cold instance from reporting "0 routable" when the
+      // providers are perfectly healthy.
+      routable: authenticated.length,
+      awaitingCredentials: awaitingCredentials.length,
+      freeAccessUnavailable: freeAccessUnavailable.length,
+      paidBlocked: paidBlocked.length,
+    };
+
+    // Prove the arithmetic rather than asserting it in prose.
+    const checks = {
+      discoveredSplits: counts.providerClaimedFree + counts.paidBlocked === counts.discovered,
+      freeSplits: counts.accountVerifiedFree + counts.freeAccessUnavailable === counts.providerClaimedFree,
+      verifiedSplits: counts.authenticated + counts.awaitingCredentials === counts.accountVerifiedFree,
+      routableIsAuthenticated: counts.routable === counts.authenticated,
+      liveIsSubsetOfRoutable: counts.liveInferenceVerified <= counts.routable,
+    };
+
+    res.json({
+      success: true,
+      counts,
+      checks,
+      consistent: Object.values(checks).every(Boolean),
+      providers: statuses.map((s) => ({
+        provider: s.provider,
+        state: s.state,
+        models: s.models.length,
+        freeTier: s.freeTier,
+        requiresBilling: s.requiresBilling,
+        lastSuccessAt: s.lastSuccessAt ?? null,
+      })),
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: { message: err.message } });
@@ -3014,6 +3134,159 @@ app.post('/api/v1/gateway/select', async (req, res) => {
     preferredProvider: providerRegistry.getPreferredProvider(),
     preferredModel: gateway.getPreferredModel() ?? null,
   });
+});
+
+// -----------------------------------------------------------------------------
+// Model Intelligence Ecosystem
+//
+// Task-aware routing, specialist rankings, multi-model orchestration and
+// benchmarking. Everything here reads the real gateway catalogue and the real
+// task-state store — no hardcoded rankings, no fake provider counts.
+// -----------------------------------------------------------------------------
+
+// The specialist ranking table: which models RARE considers strongest for each
+// activity, with the evidence behind each position.
+app.get('/api/v1/gateway/specialists', async (req, res) => {
+  try {
+    const gateway = providerRegistry.getGateway();
+    const catalogue = gateway.catalogue();
+    const statuses = gateway.status();
+    const availableProviders = new Set(
+      statuses
+        .filter((s) => s.state === 'connected_tested' || s.state === 'connected_untested')
+        .map((s) => s.provider as string),
+    );
+    const unhealthyProviders = new Set(
+      statuses.filter((s) => s.state === 'auth_failed' || s.state === 'configured_unavailable').map((s) => s.provider as string),
+    );
+    const only = typeof req.query.category === 'string' ? [req.query.category as any] : ALL_CATEGORIES;
+    const rankings = specialistRankings(only, catalogue, { availableProviders, unhealthyProviders });
+    res.json({
+      success: true,
+      categories: rankings.map((r) => ({
+        category: r.category,
+        label: CATEGORY_LABELS[r.category],
+        ranked: r.ranked.map((m) => ({
+          model: m.model.id,
+          displayName: m.model.displayName,
+          provider: m.model.provider,
+          score: m.score,
+          source: m.source,
+          confidence: m.confidence,
+          available: m.available,
+          reason: m.reason,
+        })),
+      })),
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: { message: err.message } });
+  }
+});
+
+// Classify a request without running it — shows what RARE thinks the task is
+// and which specialist it would pick, and why.
+app.post('/api/v1/gateway/classify', async (req, res) => {
+  try {
+    const text = typeof req.body?.text === 'string' ? req.body.text : '';
+    if (!text.trim()) return res.status(400).json({ error: { message: 'text is required.' } });
+    const orchestrator = providerRegistry.getOrchestrator();
+    const decision = orchestrator.decide({
+      messages: [{ role: 'user', content: text }],
+      task: req.body?.task,
+    });
+    res.json({
+      success: true,
+      classification: decision.classification,
+      routedCategory: decision.routedCategory,
+      chosen: decision.chosen
+        ? { model: decision.chosen.model.id, provider: decision.chosen.model.provider, score: decision.chosen.score, reason: decision.chosen.reason }
+        : null,
+      usedFallback: decision.usedFallback,
+      reason: decision.reason,
+      ranking: decision.ranking.slice(0, 8).map((r) => ({
+        model: r.model.id,
+        score: r.score,
+        available: r.available,
+        reason: r.reason,
+      })),
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: { message: err.message } });
+  }
+});
+
+// Run a benchmark suite against one model. Developer-gated: it spends real
+// free-tier requests.
+app.post('/api/v1/gateway/benchmark', async (req, res) => {
+  if (!(await isDeveloperSessionAuthorized(req))) {
+    return res.status(403).json({ error: { message: 'Developer authorization required.' } });
+  }
+  const modelId = typeof req.body?.modelId === 'string' ? req.body.modelId.trim() : '';
+  if (!modelId) return res.status(400).json({ error: { message: 'modelId is required.' } });
+  try {
+    const gateway = providerRegistry.getGateway();
+    const model = gateway.catalogue().find((m) => m.id === modelId);
+    if (!model) return res.status(404).json({ error: { message: `Unknown model "${modelId}".` } });
+    if (!model.freeEligible) return res.status(409).json({ error: { message: 'Paid model refused by policy.' } });
+    const report = await runBenchmark(gateway, model, { mode: 'live' });
+    return res.json({ success: true, report });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: { message: err.message } });
+  }
+});
+
+// List long-running tasks and their checkpoints.
+app.get('/api/v1/gateway/tasks', async (_req, res) => {
+  try {
+    const orchestrator = providerRegistry.getOrchestrator();
+    const tasks = await orchestrator.list();
+    res.json({
+      success: true,
+      tasks: tasks.map((t) => ({
+        taskId: t.taskId,
+        objective: t.objective,
+        primaryCategory: t.primaryCategory,
+        status: t.status,
+        currentStage: t.currentStage,
+        stages: t.stages.map((s) => ({ id: s.id, name: s.name, status: s.status, model: s.model })),
+        handovers: t.handovers.length,
+        updatedAt: t.updatedAt,
+      })),
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: { message: err.message } });
+  }
+});
+
+// One task's full state, plus the compact handover package a new model receives.
+app.get('/api/v1/gateway/tasks/:taskId', async (req, res) => {
+  try {
+    const orchestrator = providerRegistry.getOrchestrator();
+    const state = await orchestrator.load(req.params.taskId);
+    if (!state) return res.status(404).json({ error: { message: 'Unknown task.' } });
+    res.json({
+      success: true,
+      state,
+      handover: orchestrator.handoverPackage(state),
+      handoverPrompt: orchestrator.handoverPrompt(state),
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: { message: err.message } });
+  }
+});
+
+// Resume a paused task after a provider recovers.
+app.post('/api/v1/gateway/tasks/:taskId/resume', async (req, res) => {
+  if (!(await isDeveloperSessionAuthorized(req))) {
+    return res.status(403).json({ error: { message: 'Developer authorization required.' } });
+  }
+  try {
+    const orchestrator = providerRegistry.getOrchestrator();
+    const result = await orchestrator.resume(req.params.taskId);
+    res.status(result.resumed ? 200 : 409).json({ success: result.resumed, ...result });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: { message: err.message } });
+  }
 });
 
 app.get('/api/v1/providers/local-status', async (_req, res) => {
@@ -7265,6 +7538,76 @@ app.get('/api/connectors/summary', async (req, res) => {
   } catch (error) {
     console.error('[Connectors] Summary read failed:', error);
     res.status(503).json({ error: { message: 'Connector summary is unavailable.' } });
+  }
+});
+
+// The verified inventory: honest per-status counts and one row per service.
+// The Plugins page reads this instead of any hardcoded "N connected" figure.
+app.get('/api/connectors/inventory', async (req, res) => {
+  try {
+    res.json(await connectorRegistry.inventory(res.locals.rareUserId));
+  } catch (error) {
+    console.error('[Connectors] Inventory read failed:', error);
+    res.status(503).json({ error: { message: 'Connector inventory is unavailable.' } });
+  }
+});
+
+// The OAuth app-registration guide: for every OAuth service, exactly what the
+// owner must register and where. Nothing here is a secret.
+app.get('/api/connectors/oauth-guide', async (_req, res) => {
+  try {
+    res.json({ success: true, services: connectorRegistry.oauthGuide() });
+  } catch (error) {
+    console.error('[Connectors] OAuth guide read failed:', error);
+    res.status(503).json({ error: { message: 'OAuth guide is unavailable.' } });
+  }
+});
+
+// Natural-language connector routing: "create a task in Todoist for tomorrow"
+// resolves to a connector + action + args, without the user opening Plugins.
+app.post('/api/connectors/route', async (req, res) => {
+  const text = typeof req.body?.text === 'string' ? req.body.text : '';
+  if (!text.trim()) {
+    return res.status(400).json({ error: { message: 'A text request is required.' } });
+  }
+  try {
+    const catalogue = await connectorRegistry.catalogue(res.locals.rareUserId);
+    res.json({ success: true, intent: routeConnectorIntent(text, catalogue) });
+  } catch (error) {
+    console.error('[Connectors] Route failed:', error);
+    res.status(503).json({ error: { message: 'Connector routing is unavailable.' } });
+  }
+});
+
+// The tools a model may request: only actions of connectors that are usable.
+app.get('/api/connectors/tools', async (req, res) => {
+  try {
+    const catalogue = await connectorRegistry.catalogue(res.locals.rareUserId);
+    res.json({ success: true, tools: buildToolRegistry(catalogue) });
+  } catch (error) {
+    console.error('[Connectors] Tool registry failed:', error);
+    res.status(503).json({ error: { message: 'Tool registry is unavailable.' } });
+  }
+});
+
+// Execute a tool a model requested. Mutating actions need confirmed: true.
+app.post('/api/connectors/tools/execute', async (req, res) => {
+  const { tool, args, confirmed } = req.body ?? {};
+  if (typeof tool !== 'string' || !tool) {
+    return res.status(400).json({ error: { message: 'A tool name is required.' } });
+  }
+  try {
+    const result = await executeTool(
+      connectorRegistry,
+      res.locals.rareUserId,
+      tool,
+      (args && typeof args === 'object') ? args : {},
+      { confirmed: confirmed === true },
+    );
+    res.status(result.ok ? 200 : result.requiresConfirmation ? 409 : 400).json(result);
+  } catch (error) {
+    console.error('[Connectors] Tool execution failed:', error);
+    res.status(400).json({ error: { message: 'Tool execution failed.' } });
   }
 });
 

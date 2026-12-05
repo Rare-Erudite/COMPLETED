@@ -31,6 +31,12 @@ export interface GenerationOptions {
   thinkHarder?: boolean;
   persona?: string;
   isVoiceCall?: boolean;
+  /**
+   * Pin a specific gateway model id (e.g. `cloudflare:@cf/qwen/qwen3.8-27b`).
+   * The gateway refuses a paid or unknown id; when absent the router picks the
+   * best free specialist for the task.
+   */
+  model?: string;
 }
 
 export interface ToolCall {

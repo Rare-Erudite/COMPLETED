@@ -18,7 +18,7 @@ const BASE_URL = process.env.GROQ_BASE_URL?.trim() || 'https://api.groq.com/open
 const PRIMARY_MODEL = process.env.GROQ_PRIMARY_MODEL?.trim() || 'openai/gpt-oss-120b';
 const QWEN_MODEL = process.env.GROQ_QWEN_MODEL?.trim() || 'qwen/qwen3.8-27b';
 
-const MODELS: ModelDescriptor[] = [
+let MODELS: ModelDescriptor[] = [
   {
     id: `groq:${PRIMARY_MODEL}`,
     provider: 'groq',
@@ -51,33 +51,37 @@ const MODELS: ModelDescriptor[] = [
     parallelTools: true,
     structuredOutput: true,
   },
+  // NOTE: `llama-3.3-70b-versatile` and `llama-3.1-8b-instant` were removed.
+  // Groq returned HTTP 404 model_not_found for both on 2026-11-30 — they are no
+  // longer served. Keeping them cost one wasted attempt each before failover.
+  // The ids below are the ones the live /models endpoint actually returns.
   {
-    id: 'groq:llama-3.3-70b-versatile',
+    id: 'groq:openai/gpt-oss-20b',
     provider: 'groq',
-    vendorModel: 'llama-3.3-70b-versatile',
-    displayName: 'Llama 3.3 70B (Groq)',
-    capabilities: ['text', 'tools', 'streaming'],
+    vendorModel: 'openai/gpt-oss-20b',
+    displayName: 'GPT-OSS 20B (Groq)',
+    capabilities: ['text', 'reasoning', 'tools', 'streaming'],
     contextWindow: 131072,
     freeEligible: true,
     priority: 2,
     licence: 'open-weight',
-    licenceName: 'Llama 3.3 Community',
-    parametersB: 70,
+    licenceName: 'Apache-2.0',
+    parametersB: 21,
     parallelTools: true,
     structuredOutput: true,
   },
   {
-    id: 'groq:llama-3.1-8b-instant',
+    id: 'groq:openai/gpt-oss-safeguard-20b',
     provider: 'groq',
-    vendorModel: 'llama-3.1-8b-instant',
-    displayName: 'Llama 3.1 8B Instant (Groq)',
-    capabilities: ['text', 'tools', 'streaming'],
+    vendorModel: 'openai/gpt-oss-safeguard-20b',
+    displayName: 'GPT-OSS Safeguard 20B (Groq)',
+    capabilities: ['text', 'reasoning', 'streaming'],
     contextWindow: 131072,
     freeEligible: true,
     priority: 3,
     licence: 'open-weight',
-    licenceName: 'Llama 3.1 Community',
-    parametersB: 8,
+    licenceName: 'Apache-2.0',
+    parametersB: 21,
     structuredOutput: true,
   },
 ];
@@ -104,6 +108,40 @@ export class GroqAdapter implements ProviderAdapter {
 
   listModels(): ModelDescriptor[] {
     return MODELS;
+  }
+
+  /**
+   * Refresh the catalogue from Groq's live `/models` endpoint.
+   *
+   * Only chat-capable ids are kept; audio/guard models are dropped. A curated
+   * model that the live list no longer contains is removed from active routing
+   * (its historical usage records are untouched — those live in the audit log).
+   */
+  async discoverModels(): Promise<void> {
+    const live = await this.base.fetchModelIds();
+    if (!live || live.length === 0) return;
+    const liveSet = new Set(live);
+    const kept = MODELS.filter((m) => liveSet.has(m.vendorModel));
+    // Add any live chat model we do not already declare, so a new Groq model is
+    // usable without a code change.
+    const known = new Set(kept.map((m) => m.vendorModel));
+    let priority = kept.length;
+    for (const id of live) {
+      if (known.has(id)) continue;
+      if (/whisper|orpheus|guard|tts|embed/i.test(id)) continue;
+      kept.push({
+        id: `groq:${id}`,
+        provider: 'groq',
+        vendorModel: id,
+        displayName: `${id} (Groq)`,
+        capabilities: ['text', 'streaming'],
+        contextWindow: 131072,
+        freeEligible: true,
+        priority: priority++,
+        licence: 'open-weight',
+      });
+    }
+    if (kept.length > 0) MODELS = kept;
   }
 
   complete(model: ModelDescriptor, req: any) {

@@ -8,6 +8,9 @@ import { LocalTransformersServerProvider } from './LocalTransformersServerProvid
 import { MemoryStore } from '../storage/MemoryStore.js';
 import { ToolExecutor } from '../tools/ToolExecutor.js';
 import { createGateway, type ModelGateway, type LocalAdapter } from '../gateway/index.js';
+import { TaskOrchestrator } from '../gateway/orchestrator.js';
+import { MemoryTaskStatePersistence, DurableTaskStatePersistence, type TaskStatePersistence } from '../gateway/taskState.js';
+import { SupabaseTaskStatePersistence } from '../gateway/supabaseTaskState.js';
 
 export class ProviderRegistry {
   private offlineEngine: OfflineCognitiveEngine;
@@ -22,6 +25,9 @@ export class ProviderRegistry {
   /** Central gateway: the single path to every remote model. */
   private gateway: ModelGateway;
   private gatewayLocal: LocalAdapter;
+  /** Task-aware routing, category failover and multi-model handover. */
+  private orchestrator: TaskOrchestrator;
+  private taskPersistence: TaskStatePersistence;
 
   constructor(memoryStore: MemoryStore, toolExecutor: ToolExecutor) {
     this.offlineEngine = new OfflineCognitiveEngine(memoryStore, toolExecutor);
@@ -52,6 +58,34 @@ export class ProviderRegistry {
     if (process.env.RARE_AUTOLOAD_LOCAL === '1') {
       this.localTransformersProvider.preload();
     }
+
+    // Task-aware orchestration. Checkpoints go to Supabase when it is
+    // configured, so a long-running task survives a backend restart; otherwise
+    // they stay in memory (tests, local dev).
+    const supabase = SupabaseTaskStatePersistence.fromEnv();
+    this.taskPersistence = supabase
+      ? new DurableTaskStatePersistence(supabase, (err) =>
+          console.warn('[TaskState] checkpoint persistence failed:', (err as Error)?.message),
+        )
+      : new MemoryTaskStatePersistence();
+    this.orchestrator = new TaskOrchestrator({
+      gateway: this.gateway,
+      persistence: this.taskPersistence,
+    });
+  }
+
+  /** Swap in a durable task-state store (e.g. Supabase) after construction. */
+  public setTaskPersistence(persistence: TaskStatePersistence): void {
+    this.taskPersistence = persistence;
+    this.orchestrator = new TaskOrchestrator({
+      gateway: this.gateway,
+      persistence,
+    });
+  }
+
+  /** The task-aware orchestrator (specialist routing, handover, checkpoints). */
+  public getOrchestrator(): TaskOrchestrator {
+    return this.orchestrator;
   }
 
   public setPreferredProvider(id: string): void {
@@ -340,6 +374,11 @@ export class ProviderRegistry {
     try {
       const response = await this.gateway.generate({
         messages,
+        // A caller that pins a model must actually get that model. Without
+        // this the pin was silently dropped and every request went to the
+        // preferred provider — so asking for a Cloudflare model returned a
+        // Groq answer while reporting success.
+        ...(options?.model ? { model: options.model } : {}),
         task: options?.thinkHarder ? 'reasoning' : 'chat',
         temperature: options?.temperature,
         maxTokens: options?.maxTokens,

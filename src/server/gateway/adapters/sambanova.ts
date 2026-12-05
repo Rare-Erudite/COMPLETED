@@ -10,32 +10,68 @@ import type { ModelDescriptor, ProviderAdapter, ProviderId } from '../types.js';
 
 const BASE_URL = process.env.SAMBANOVA_BASE_URL?.trim() || 'https://api.sambanova.ai/v1';
 
-const MODELS: ModelDescriptor[] = [
+// Verified against the live /models endpoint on 2026-11-30. The previous
+// `Meta-Llama-3.3-70B-Instruct` and `Meta-Llama-3.1-8B-Instruct` ids returned
+// HTTP 410 model_deprecated.
+//
+// IMPORTANT: this account currently returns HTTP 402 PAYMENT_METHOD_REQUIRED on
+// every inference call. The models are declared so the catalogue is truthful,
+// but the provider is classified `free_access_unavailable` until a payment
+// method is added — which the zero-cost policy forbids us from doing.
+let MODELS: ModelDescriptor[] = [
   {
-    id: 'sambanova:Meta-Llama-3.3-70B-Instruct',
+    id: 'sambanova:gpt-oss-120b',
     provider: 'sambanova',
-    vendorModel: 'Meta-Llama-3.3-70B-Instruct',
-    displayName: 'Llama 3.3 70B (SambaNova)',
-    capabilities: ['text', 'tools', 'streaming'],
+    vendorModel: 'gpt-oss-120b',
+    displayName: 'GPT-OSS 120B (SambaNova)',
+    capabilities: ['text', 'reasoning', 'tools', 'streaming'],
     contextWindow: 131072,
     freeEligible: true,
     priority: 0,
     licence: 'open-weight',
-    licenceName: 'Llama 3.3 Community',
-    parametersB: 70,
+    licenceName: 'Apache-2.0',
+    parametersB: 117,
+    structuredOutput: true,
   },
   {
-    id: 'sambanova:Meta-Llama-3.1-8B-Instruct',
+    id: 'sambanova:GLM-5.3',
     provider: 'sambanova',
-    vendorModel: 'Meta-Llama-3.1-8B-Instruct',
-    displayName: 'Llama 3.1 8B (SambaNova)',
-    capabilities: ['text', 'streaming'],
-    contextWindow: 16384,
+    vendorModel: 'GLM-5.3',
+    displayName: 'GLM 5.3 (SambaNova)',
+    capabilities: ['text', 'reasoning', 'tools', 'streaming'],
+    contextWindow: 1048576,
     freeEligible: true,
     priority: 1,
     licence: 'open-weight',
-    licenceName: 'Llama 3.1 Community',
-    parametersB: 8,
+    licenceName: 'MIT',
+    structuredOutput: true,
+  },
+  {
+    id: 'sambanova:MiniMax-M3.1-Flash',
+    provider: 'sambanova',
+    vendorModel: 'MiniMax-M3.1-Flash',
+    displayName: 'MiniMax M3.1 Flash (SambaNova)',
+    capabilities: ['text', 'tools', 'streaming'],
+    contextWindow: 1048576,
+    freeEligible: true,
+    priority: 2,
+    licence: 'open-weight',
+    licenceName: 'MiniMax License',
+    structuredOutput: true,
+  },
+  {
+    id: 'sambanova:gemma-4-31B-it',
+    provider: 'sambanova',
+    vendorModel: 'gemma-4-31B-it',
+    displayName: 'Gemma 4 31B (SambaNova)',
+    capabilities: ['text', 'vision', 'streaming'],
+    contextWindow: 131072,
+    freeEligible: true,
+    priority: 3,
+    licence: 'open-weight',
+    licenceName: 'Gemma Terms',
+    parametersB: 31,
+    vision: true,
   },
 ];
 
@@ -61,6 +97,15 @@ export class SambaNovaAdapter implements ProviderAdapter {
 
   listModels(): ModelDescriptor[] {
     return MODELS;
+  }
+
+  /** Refresh from SambaNova's live `/models` endpoint; drop retired ids. */
+  async discoverModels(): Promise<void> {
+    const live = await this.base.fetchModelIds();
+    if (!live || live.length === 0) return;
+    const liveSet = new Set(live);
+    const kept = MODELS.filter((m) => liveSet.has(m.vendorModel));
+    if (kept.length > 0) MODELS = kept;
   }
 
   complete(model: ModelDescriptor, req: any) {

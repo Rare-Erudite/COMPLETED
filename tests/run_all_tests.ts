@@ -51,6 +51,7 @@ import { runResearchIncrementTests } from './test_research_increment.js';
 import { runRepoHygieneTests } from './test_repo_hygiene.js';
 import { runBm25Tests } from './test_bm25.js';
 import { runMcpTests } from './test_mcp_client.js';
+import { runConnectorStatusTests } from './test_connector_status.js';
 import { runWebSearchProviderTests } from './test_web_search_providers.js';
 import { runOrchestrationAcceptanceTests } from './test_orchestration_acceptance.js';
 import { runNavigationTests } from './test_navigation.js';
@@ -65,6 +66,7 @@ import { runSchedulerCapabilityTests } from './test_scheduler_capability.js';
 import { runCompletionPhaseTests } from './test_completion_phase.js';
 import { runNaturalLanguageTests } from './test_natural_language_e2e.js';
 import { runGatewayTests } from './test_gateway.js';
+import { runModelIntelligenceTests } from './test_model_intelligence.js';
 
 function findFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -227,6 +229,7 @@ async function main() {
     console.log();
     await runBm25Tests();
     await runMcpTests();
+    await runConnectorStatusTests();
     await runWebSearchProviderTests();
     await runOrchestrationAcceptanceTests();
     await runNavigationTests();
@@ -270,6 +273,16 @@ async function main() {
     await runContentEngineTests();
     console.log();
     await runGatewayTests();
+    console.log();
+    {
+      console.log('[Test Group] Model intelligence ecosystem (task routing, specialists, handover)');
+      const mi = await runModelIntelligenceTests();
+      console.log(`  ${mi.passed} passed, ${mi.failed} failed`);
+      if (mi.failed > 0) {
+        for (const f of mi.failures) console.log(`  FAIL: ${f}`);
+        throw new Error(`Model intelligence: ${mi.failed} assertion(s) failed.`);
+      }
+    }
     console.log();
     await runChatPipelineTests();
     await runDeviceActionTests();
@@ -324,3 +337,9 @@ async function main() {
 }
 
 main();
+
+// NOTE (memory): the full suite spawns a real server plus several tsx workers.
+// On a 2 GB sandbox the kernel OOM-killer can SIGKILL the server mid-run
+// (exit 137), which surfaces as a bare "fetch failed" and looks like a test
+// failure. Run with a capped heap when memory is tight:
+//   NODE_OPTIONS="--max-old-space-size=320" npm test
